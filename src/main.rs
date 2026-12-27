@@ -1,8 +1,11 @@
 mod auth;
 mod config;
 mod error;
+mod links;
 mod metrics;
+mod purge;
 mod routes;
+mod stats;
 mod storage;
 
 use axum::{
@@ -16,9 +19,9 @@ use axum::{
 };
 use config::AppConfig;
 use routes::{
-    auth_login, auth_logout, auth_me, create_token, delete_images, direct_link, health,
-    image_variant, list_images, list_tokens, metrics as metrics_endpoint, revoke_token, upload,
-    AppState,
+    access_stats, auth_login, auth_logout, auth_me, create_token, delete_images, direct_link,
+    health, image_variant, list_images, list_tokens, metrics as metrics_endpoint, revoke_token,
+    sign_link, upload, AppState,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
@@ -32,7 +35,19 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .json()
         .init();
-    let config = Arc::new(AppConfig::from_env());
+    let mut config = AppConfig::from_env()?;
+    let (purge, purge_worker) = config
+        .purge_hook
+        .take()
+        .map(purge::PurgeHook::start)
+        .unzip();
+    let config = Arc::new(config);
+    let stats = config
+        .stats_db_path
+        .as_deref()
+        .map(stats::AccessStats::open)
+        .transpose()?
+        .map(Arc::new);
     let storage = storage::Storage::from_config(config.clone()).await;
     let auth = auth::AuthStore::open(&config)?.map(Arc::new);
     let app_state = AppState {
@@ -40,11 +55,55 @@ async fn main() -> anyhow::Result<()> {
         storage,
         metrics: Arc::new(metrics::AppMetrics::new()),
         auth,
+        stats,
+        purge,
     };
+    let addr = format!("{}:{}", config.host, config.port);
+    let listener = TcpListener::bind(&addr).await?;
+    info!(address = %addr, "picplat server listening");
+    axum::serve(listener, router(app_state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    if let Some(worker) = purge_worker {
+        if tokio::time::timeout(std::time::Duration::from_secs(6), worker)
+            .await
+            .is_err()
+        {
+            tracing::warn!("CDN purge queue did not drain before shutdown");
+        }
+    }
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("install Ctrl-C handler");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
+}
+
+fn router(app_state: AppState) -> Router {
+    let config = &app_state.config;
     let max_body =
         usize::try_from(config.max_upload_bytes.saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
-    let addr = format!("{}:{}", config.host, config.port);
-    let app = Router::new()
+    Router::new()
+        .route("/i/*key", get(direct_link))
+        .route("/v/*key", get(image_variant))
+        .route_layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            image_access,
+        ))
         .route("/api/health", get(health))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
@@ -54,8 +113,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/metrics", get(metrics_endpoint))
         .route("/api/upload", post(upload))
         .route("/api/images", get(list_images).delete(delete_images))
-        .route("/i/*key", get(direct_link))
-        .route("/v/*key", get(image_variant))
+        .route("/api/images/sign", post(sign_link))
+        .route("/api/stats", get(access_stats))
         .fallback_service(
             ServeDir::new(PathBuf::from("web/dist")).append_index_html_on_directories(true),
         )
@@ -65,12 +124,40 @@ async fn main() -> anyhow::Result<()> {
             app_state.clone(),
             request_context,
         ))
-        .layer(TraceLayer::new_for_http())
-        .with_state(app_state);
-    let listener = TcpListener::bind(&addr).await?;
-    info!(address = %addr, "picplat server listening");
-    axum::serve(listener, app).await?;
-    Ok(())
+        // The default trace span includes query strings and would log signed links.
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+            tracing::debug_span!("request", method = %request.method(), path = %request.uri().path(), version = ?request.version())
+        }))
+        .with_state(app_state)
+}
+
+async fn image_access(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    use axum::response::IntoResponse;
+    let policy = &state.config.links;
+    if !policy.protected() {
+        return next.run(request).await;
+    }
+    let mut response = match policy.authorize(
+        request.uri(),
+        request.headers(),
+        chrono::Utc::now().timestamp(),
+    ) {
+        Ok(()) => next.run(request).await,
+        Err(error) => error.into_response(),
+    };
+    no_store(&mut response);
+    response
+}
+
+fn no_store(response: &mut Response) {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
 }
 
 async fn request_context(
@@ -92,8 +179,19 @@ async fn request_context(
     let span = tracing::info_span!("http_request", request_id = %request_id, method = %method, path = %path);
     let mut response = next.run(request).instrument(span).await;
     let status = response.status();
+    if path == "/api/stats"
+        || (state.config.links.signing.is_some()
+            && matches!(
+                path.as_str(),
+                "/api/images" | "/api/upload" | "/api/images/sign"
+            ))
+    {
+        no_store(&mut response);
+    }
     let metrics_path = if path.starts_with("/i/") {
         "/i/*key"
+    } else if path.starts_with("/v/") {
+        "/v/*key"
     } else {
         path.as_str()
     };
@@ -130,3 +228,6 @@ async fn security_headers(request: Request<Body>, next: Next) -> Response {
     );
     response
 }
+
+#[cfg(test)]
+mod delivery_tests;

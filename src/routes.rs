@@ -3,12 +3,14 @@ use crate::{
     config::AppConfig,
     error::{api_error, ApiResult},
     metrics::AppMetrics,
-    storage::Storage,
+    purge::{Change, PurgeQueue},
+    stats::AccessStats,
+    storage::{thumbnail_key, variant_prefix, Storage},
 };
 use axum::{
     extract::{Multipart, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
     Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -23,14 +25,19 @@ use tokio::time::timeout;
 use tracing::{error, info};
 use uuid::Uuid;
 
+mod delivery;
+pub use delivery::{access_stats, direct_link, image_variant, sign_link};
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub storage: Storage,
     pub metrics: Arc<AppMetrics>,
     pub auth: Option<Arc<AuthStore>>,
+    pub stats: Option<Arc<AccessStats>>,
+    pub purge: Option<PurgeQueue>,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct ImageItem {
     pub key: String,
     pub url: String,
@@ -45,6 +52,10 @@ pub struct ImageItem {
     pub height: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub variant_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 #[derive(Debug, Deserialize)]
 pub struct ImageQuery {
@@ -331,17 +342,18 @@ pub async fn upload(
                 sha256 = %digest,
                 "image upload deduplicated"
             );
-            return Ok(Json(ImageItem {
-                key: existing.key.clone(),
-                url: state.storage.public_link(&existing.key),
-                size: existing.size,
-                uploaded_at: existing.uploaded_at,
-                content_type: existing.content_type,
-                thumbnail_url: Some(state.storage.public_link(&thumbnail_key(&existing.key))),
-                width: existing.width,
-                height: existing.height,
-                variant_url: Some(state.storage.variant_link(&existing.key)),
-            }));
+            return Ok(Json(
+                ImageItem {
+                    key: existing.key,
+                    size: existing.size,
+                    uploaded_at: existing.uploaded_at,
+                    content_type: existing.content_type,
+                    width: existing.width,
+                    height: existing.height,
+                    ..Default::default()
+                }
+                .with_links(&state.storage, true),
+            ));
         }
     }
     let reserved_user = identity.as_ref().map(|value| value.user.id);
@@ -416,19 +428,21 @@ pub async fn upload(
         auth.audit(Some(user_id), "upload", json!({"key": key, "bytes": size}));
     }
     info!(key = %key, bytes = size, thumbnail = thumb_key.is_some(), "image uploaded");
-    Ok(Json(ImageItem {
-        key: key.clone(),
-        url: state.storage.public_link(&key),
-        size,
-        uploaded_at,
-        content_type,
-        thumbnail_url: thumb_key
-            .as_deref()
-            .map(|key| state.storage.public_link(key)),
-        width: dimensions.map(|(width, _)| width),
-        height: dimensions.map(|(_, height)| height),
-        variant_url: Some(state.storage.variant_link(&key)),
-    }))
+    if let Some(purge) = &state.purge {
+        purge.invalidate(&state.storage, &key, Change::Upsert);
+    }
+    Ok(Json(
+        ImageItem {
+            key,
+            size,
+            uploaded_at,
+            content_type,
+            width: dimensions.map(|(width, _)| width),
+            height: dimensions.map(|(_, height)| height),
+            ..Default::default()
+        }
+        .with_links(&state.storage, thumb_key.is_some()),
+    ))
 }
 pub async fn list_images(
     State(state): State<AppState>,
@@ -480,17 +494,13 @@ pub async fn list_images(
             .map(|v| v.to_string())
             .unwrap_or_default();
         items.push(ImageItem {
-            url: state.storage.public_link(&key),
             key: key.clone(),
             size,
             uploaded_at,
             content_type: MimeGuess::from_path(&key)
                 .first_or_octet_stream()
                 .to_string(),
-            thumbnail_url: Some(state.storage.public_link(&thumbnail_key(&key))),
-            width: None,
-            height: None,
-            variant_url: Some(state.storage.variant_link(&key)),
+            ..Default::default()
         });
     }
     sort_items(&mut items, sort);
@@ -503,7 +513,11 @@ pub async fn list_images(
         })
         .unwrap_or_else(|| if boundary.is_some() { items.len() } else { 0 });
     let end = (start + limit).min(items.len());
-    let page = items[start..end].to_vec();
+    let page: Vec<_> = items[start..end]
+        .iter()
+        .cloned()
+        .map(|item| item.with_links(&state.storage, true))
+        .collect();
     let next_cursor = if end < items.len() {
         Some(encode_cursor(&items[end - 1], &search, sort, limit))
     } else {
@@ -697,6 +711,9 @@ pub async fn delete_images(
                 }
             }
         }
+        if let Some(purge) = &state.purge {
+            purge.invalidate(&state.storage, key, Change::Delete);
+        }
         if let (Some(auth), Some(user_id)) = (
             state.auth.as_ref(),
             identity.as_ref().map(|value| value.user.id),
@@ -710,35 +727,6 @@ pub async fn delete_images(
     info!(count = body.keys.len(), "images deleted");
     Ok(Json(json!({ "deleted": body.keys.len() })))
 }
-pub async fn direct_link(
-    State(state): State<AppState>,
-    Path(key): Path<String>,
-    Query(query): Query<VariantQuery>,
-) -> ApiResult<Response> {
-    if !valid_object_key(&key) || private_object_key(&key) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "非法对象键"));
-    }
-    if let Some(spec) = query.to_spec(false)? {
-        return variant_redirect(state, key, spec).await;
-    }
-    state.storage.require_client("S3 未配置，直链暂不可用")?;
-    Ok(cached_redirect(&state.storage.object_url(&key)))
-}
-
-pub async fn image_variant(
-    State(state): State<AppState>,
-    Path(key): Path<String>,
-    Query(query): Query<VariantQuery>,
-) -> ApiResult<Response> {
-    if !valid_object_key(&key) || private_object_key(&key) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "非法对象键"));
-    }
-    let spec = query
-        .to_spec(true)?
-        .expect("default variant parameters always produce a specification");
-    variant_redirect(state, key, spec).await
-}
-
 #[derive(Debug, Default, Deserialize)]
 pub struct VariantQuery {
     #[serde(alias = "width", alias = "max_width")]
@@ -749,6 +737,7 @@ pub struct VariantQuery {
     pub q: Option<String>,
     #[serde(alias = "format")]
     pub f: Option<String>,
+    pub thumbnail: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -858,49 +847,10 @@ fn parse_variant_dimension(value: Option<&str>, name: &str) -> ApiResult<Option<
     })
 }
 
-async fn variant_redirect(state: AppState, key: String, spec: VariantSpec) -> ApiResult<Response> {
-    if private_object_key(&key) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "图片变体不能读取内部对象",
-        ));
-    }
-    state
-        .storage
-        .require_client("S3 未配置，图片变体暂不可用")?;
-    let cache_key = variant_key(&key, spec);
-    if !state.storage.object_exists(&cache_key).await {
-        let source = state.storage.get_object(&key).await?;
-        let encoded = tokio::task::spawn_blocking(move || encode_variant(&source, spec))
-            .await
-            .map_err(|error| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("生成图片变体失败: {error}"),
-                )
-            })?
-            .map_err(|error| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, error))?;
-        state
-            .storage
-            .put(&cache_key, encoded, spec.format.content_type(), None)
-            .await?;
-    }
-    Ok(cached_redirect(&state.storage.object_url(&cache_key)))
-}
-
-fn cached_redirect(url: &str) -> Response {
-    let mut response = Redirect::temporary(url).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
-    response
-}
-
 fn variant_key(key: &str, spec: VariantSpec) -> String {
     format!(
-        "_variants/{}/{}x{}-q{}.{ext}",
-        sha256_digest(key.as_bytes()),
+        "{}{}x{}-q{}.{ext}",
+        variant_prefix(key),
         spec.width.unwrap_or(0),
         spec.height.unwrap_or(0),
         spec.quality,
@@ -976,10 +926,6 @@ fn resize_variant(image: DynamicImage, width: Option<u32>, height: Option<u32>) 
         image::imageops::FilterType::Lanczos3,
     )
 }
-fn thumbnail_key(key: &str) -> String {
-    format!("_thumbs/{key}.webp")
-}
-
 fn image_media_type(bytes: &[u8]) -> Option<&'static str> {
     match image::guess_format(bytes).ok()? {
         ImageFormat::Jpeg => Some("image/jpeg"),
@@ -1001,9 +947,10 @@ fn encode_thumbnail(image: &DynamicImage, max_dimension: u32) -> image::ImageRes
     Ok(output.into_inner())
 }
 fn authorized(headers: &HeaderMap, config: &AppConfig) -> bool {
-    if config.allow_anonymous_upload {
-        return true;
-    }
+    config.allow_anonymous_upload || upload_token_valid(headers, config)
+}
+
+fn upload_token_valid(headers: &HeaderMap, config: &AppConfig) -> bool {
     let Some(expected) = &config.upload_token else {
         return false;
     };
@@ -1145,7 +1092,7 @@ mod tests {
             thumbnail_url: None,
             width: None,
             height: None,
-            variant_url: None,
+            ..Default::default()
         };
         let cursor = encode_cursor(&item, "holiday", "largest", 40);
         let boundary = decode_cursor(Some(&cursor), "holiday", "largest", 40)
@@ -1175,7 +1122,7 @@ mod tests {
                 thumbnail_url: None,
                 width: None,
                 height: None,
-                variant_url: None,
+                ..Default::default()
             },
             ImageItem {
                 key: "a.png".into(),
@@ -1186,7 +1133,7 @@ mod tests {
                 thumbnail_url: None,
                 width: None,
                 height: None,
-                variant_url: None,
+                ..Default::default()
             },
         ];
         sort_items(&mut items, "largest");
@@ -1213,7 +1160,7 @@ mod tests {
             w: Some("1200".into()),
             h: Some("900".into()),
             q: Some("80".into()),
-            f: None,
+            ..Default::default()
         };
         let spec = query.to_spec(false).unwrap().unwrap();
         assert_eq!(spec.format, VariantFormat::Webp);

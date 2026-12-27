@@ -15,12 +15,15 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["clock", "serde"] }
 cookie = "0.18"
 dotenvy = "0.15"
+hmac = "0.12"
 http = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 image-webp = "0.2.5"
 mime_guess = "2"
+percent-encoding = "2"
 prometheus = "0.13"
 rand_core = { version = "0.6", features = ["getrandom"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -29,8 +32,10 @@ tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.5", features = ["fs", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

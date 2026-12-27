@@ -1,6 +1,11 @@
+use crate::{
+    links::{LinkPolicy, Referers, Signing},
+    purge::PurgeHook,
+};
+use anyhow::Context;
 use std::env;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AppConfig {
     pub host: String,
     pub port: u16,
@@ -9,6 +14,9 @@ pub struct AppConfig {
     pub endpoint: Option<String>,
     pub s3_public_base_url: Option<String>,
     pub public_base_url: Option<String>,
+    pub links: LinkPolicy,
+    pub stats_db_path: Option<String>,
+    pub purge_hook: Option<PurgeHook>,
     pub max_upload_bytes: u64,
     pub thumbnail_max_dimension: u32,
     pub allow_non_image: bool,
@@ -27,8 +35,34 @@ pub struct AppConfig {
     pub rate_limit_login: u32,
 }
 impl AppConfig {
-    pub fn from_env() -> Self {
-        Self {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let public_base_url = non_empty("PUBLIC_BASE_URL");
+        let signing = non_empty("LINK_SIGNING_KEY")
+            .map(|key| {
+                let ttl = env_or("LINK_TTL_SECONDS", "86400")
+                    .parse()
+                    .context("invalid LINK_TTL_SECONDS")?;
+                Signing::new(&key, ttl)
+            })
+            .transpose()?;
+        let referers = non_empty("REFERER_ALLOWLIST")
+            .map(|list| {
+                let allow_empty = env_or("REFERER_ALLOW_EMPTY", "true")
+                    .parse()
+                    .context("invalid REFERER_ALLOW_EMPTY")?;
+                Referers::new(&list, allow_empty, public_base_url.as_deref())
+            })
+            .transpose()?;
+        let purge_hook = non_empty("CDN_PURGE_URL")
+            .map(|url| {
+                PurgeHook::new(
+                    &url,
+                    &env_or("CDN_PURGE_METHOD", "POST"),
+                    non_empty("CDN_PURGE_TOKEN").as_deref(),
+                )
+            })
+            .transpose()?;
+        Ok(Self {
             host: env_or("HOST", "0.0.0.0"),
             port: env::var("PORT")
                 .ok()
@@ -38,7 +72,13 @@ impl AppConfig {
             region: env_or("S3_REGION", "us-east-1"),
             endpoint: non_empty("S3_ENDPOINT"),
             s3_public_base_url: non_empty("S3_PUBLIC_BASE_URL"),
-            public_base_url: non_empty("PUBLIC_BASE_URL"),
+            public_base_url,
+            links: LinkPolicy { signing, referers },
+            stats_db_path: bool_env("ACCESS_STATS_ENABLED", false).then(|| {
+                non_empty("ACCESS_STATS_DB_PATH")
+                    .unwrap_or_else(|| "./data/picplat-stats.sqlite".into())
+            }),
+            purge_hook,
             max_upload_bytes: env::var("MAX_UPLOAD_BYTES")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -80,7 +120,7 @@ impl AppConfig {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(10),
-        }
+        })
     }
     pub fn storage_configured(&self) -> bool {
         self.bucket.is_some()
@@ -110,6 +150,9 @@ impl AppConfig {
             endpoint: None,
             s3_public_base_url: None,
             public_base_url: None,
+            links: LinkPolicy::default(),
+            stats_db_path: None,
+            purge_hook: None,
             max_upload_bytes: 10 * 1024 * 1024,
             thumbnail_max_dimension: 640,
             allow_non_image: false,

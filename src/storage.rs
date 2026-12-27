@@ -1,10 +1,17 @@
 use crate::{
     config::AppConfig,
     error::{api_error, ApiResult},
+    links::encoded_key,
 };
 use aws_config::{BehaviorVersion, Region};
-use aws_sdk_s3::{primitives::ByteStream, Client as S3Client};
-use axum::http::StatusCode;
+use aws_sdk_s3::{
+    operation::get_object::GetObjectOutput, primitives::ByteStream, Client as S3Client,
+};
+use axum::{
+    body::{Body, Bytes},
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Redirect, Response},
+};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 use tracing::{debug, error, info};
@@ -62,23 +69,50 @@ impl Storage {
             )
         })
     }
-    pub fn public_link(&self, key: &str) -> String {
-        let path = format!("/i/{key}");
+    pub fn public_url(&self, path: &str) -> String {
         self.config
             .public_base_url
             .as_ref()
             .map(|base| format!("{}{}", base.trim_end_matches('/'), path))
-            .unwrap_or(path)
+            .unwrap_or_else(|| path.to_owned())
     }
-    pub fn variant_link(&self, key: &str) -> String {
-        let path = format!("/v/{key}");
-        self.config
-            .public_base_url
-            .as_ref()
-            .map(|base| format!("{}{}", base.trim_end_matches('/'), path))
-            .unwrap_or(path)
+
+    // Never expose a reusable S3 URL for a request subject to the link policy.
+    pub async fn deliver(&self, key: &str) -> ApiResult<Response> {
+        self.require_client("S3 未配置，直链暂不可用")?;
+        if !self.config.links.protected() {
+            let mut response = Redirect::temporary(&self.object_url(key)).into_response();
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
+            return Ok(response);
+        }
+        let object = self.read(key).await?;
+        // Only serve inert image types inline on the application's origin.
+        let content_type = object
+            .content_type()
+            .filter(|kind| {
+                matches!(
+                    *kind,
+                    "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+                )
+            })
+            .unwrap_or("application/octet-stream");
+        let mut builder = Response::builder().header(header::CONTENT_TYPE, content_type);
+        if content_type == "application/octet-stream" {
+            builder = builder.header(header::CONTENT_DISPOSITION, "attachment");
+        }
+        if let Some(size) = object.content_length() {
+            builder = builder.header(header::CONTENT_LENGTH, size);
+        }
+        Ok(builder
+            .body(Body::new(object.body.into_inner()))
+            .expect("valid image response headers"))
     }
+
     pub fn object_url(&self, key: &str) -> String {
+        let key = encoded_key(key);
         if let Some(base) = &self.config.s3_public_base_url {
             return format!("{}/{}", base.trim_end_matches('/'), key);
         }
@@ -100,7 +134,7 @@ impl Storage {
     pub async fn put(
         &self,
         key: &str,
-        bytes: Vec<u8>,
+        bytes: impl Into<ByteStream>,
         content_type: &str,
         dimensions: Option<(u32, u32)>,
     ) -> ApiResult<()> {
@@ -110,7 +144,7 @@ impl Storage {
     pub async fn put_with_metadata(
         &self,
         key: &str,
-        bytes: Vec<u8>,
+        bytes: impl Into<ByteStream>,
         content_type: &str,
         dimensions: Option<(u32, u32)>,
         metadata: HashMap<String, String>,
@@ -121,9 +155,13 @@ impl Storage {
             .put_object()
             .bucket(bucket)
             .key(key)
-            .body(ByteStream::from(bytes))
+            .body(bytes.into())
             .content_type(content_type);
-        request = request.cache_control("public, max-age=31536000, immutable");
+        request = request.cache_control(if self.config.links.protected() {
+            "private, no-store"
+        } else {
+            "public, max-age=31536000, immutable"
+        });
         if let Some((width, height)) = dimensions {
             request = request
                 .metadata("width", width.to_string())
@@ -215,24 +253,35 @@ impl Storage {
             .ok()
             .and_then(|response| response.content_length())
     }
-    pub async fn get_object(&self, key: &str) -> ApiResult<Vec<u8>> {
-        let client = self.require_client("S3 未配置，图片变体暂不可用")?;
-        let bucket = self.bucket()?;
-        let response = client
+    async fn read(&self, key: &str) -> ApiResult<GetObjectOutput> {
+        let client = self.require_client("S3 未配置，图片暂不可用")?;
+        client
             .get_object()
-            .bucket(bucket)
+            .bucket(self.bucket()?)
             .key(key)
             .send()
             .await
             .map_err(|error| {
-                error!(error = %error, key, "S3 object read failed");
-                api_error(StatusCode::BAD_GATEWAY, "无法读取原图，请检查 S3 配置")
-            })?;
-        response
+                if self.config.links.protected()
+                    && error
+                        .raw_response()
+                        .is_some_and(|res| res.status().as_u16() == 404)
+                {
+                    api_error(StatusCode::NOT_FOUND, "图片不存在")
+                } else {
+                    error!(%error, key, "S3 object read failed");
+                    api_error(StatusCode::BAD_GATEWAY, "无法读取原图，请检查 S3 配置")
+                }
+            })
+    }
+
+    pub async fn get_object(&self, key: &str) -> ApiResult<Bytes> {
+        self.read(key)
+            .await?
             .body
             .collect()
             .await
-            .map(|body| body.into_bytes().to_vec())
+            .map(|body| body.into_bytes())
             .map_err(|error| {
                 error!(error = %error, key, "S3 object stream failed");
                 api_error(StatusCode::BAD_GATEWAY, "读取原图失败")
@@ -288,7 +337,7 @@ impl Storage {
     pub async fn delete_variants(&self, source_key: &str) -> ApiResult<()> {
         let client = self.require_client("S3 未配置，删除功能暂不可用")?;
         let bucket = self.bucket()?;
-        let prefix = format!("_variants/{}/", source_key_digest(source_key));
+        let prefix = variant_prefix(source_key);
         let mut continuation = None;
         loop {
             let mut request = client
@@ -360,8 +409,12 @@ pub fn sha256_index_key(digest: &str) -> String {
     format!("_index/sha256/{digest}")
 }
 
-fn source_key_digest(key: &str) -> String {
-    format!("{:x}", Sha256::digest(key.as_bytes()))
+pub fn thumbnail_key(key: &str) -> String {
+    format!("_thumbs/{key}.webp")
+}
+
+pub fn variant_prefix(key: &str) -> String {
+    format!("_variants/{:x}/", Sha256::digest(key.as_bytes()))
 }
 
 fn metadata_value<'a>(metadata: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {

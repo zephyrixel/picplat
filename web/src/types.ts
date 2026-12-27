@@ -6,6 +6,8 @@ export type ImageItem = {
   content_type?: string
   thumbnail_url?: string
   variant_url?: string
+  preview_url?: string
+  expires_at?: number
   width?: number
   height?: number
 }
