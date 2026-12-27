@@ -51,6 +51,18 @@ cargo build --release
 6. 按需设置 `MAX_UPLOAD_BYTES` 和 `THUMBNAIL_MAX_DIMENSION`。后者有效范围为 64 到 2048。
 7. 设置 `ALLOW_NON_IMAGE`、`ALLOW_ANONYMOUS_UPLOAD`。关闭匿名上传后，通过 `X-Upload-Token` 请求头传入 `UPLOAD_TOKEN`。
 
+### 账户、Token 与配额
+
+账户功能默认关闭。保持 `AUTH_ENABLED=false` 或不设置它时，上传、图库和删除继续使用原有开放行为与可选的 `X-Upload-Token`。启用账户功能时，需要在首次启动前设置 `AUTH_ADMIN_USERNAME` 和 `AUTH_ADMIN_PASSWORD`，服务会创建第一个账户并把账户、会话、Token 和审计记录写入 `AUTH_DB_PATH` 指向的本地 SQLite 文件。Docker Compose 默认将该文件放在 `/data` 卷中，因此升级二进制时仍能保留账户状态。
+
+选择本地 SQLite 是为了保持单二进制和零外部数据库依赖。连接使用 WAL、忙等待和进程内互斥，配额预留与释放在事务中完成，单进程并发请求具有一致结果。这个方案适合一个服务实例配一个持久卷，多实例共享同一文件和跨主机故障切换不在本轮范围内。需要多实例时应把账户存储替换为共享数据库，并保留同样的接口抽象。
+
+密码使用 Argon2id 哈希，API Token 使用 SHA-256 哈希，明文 Token 只在创建响应和页面中显示一次。浏览器登录使用 `HttpOnly`、`SameSite=Lax` 会话 Cookie，写操作还需要 CSRF Cookie 和 `X-CSRF-Token`。脚本和移动端可使用 `Authorization: Bearer <token>`，Token 请求不需要浏览器 CSRF 头。登出、Token 创建和吊销、登录成功或失败、上传和删除都会写入审计表，日志中不会保存密码、会话值或 Token 明文。
+
+`USER_QUOTA_BYTES` 和 `USER_QUOTA_FILES` 配置单个账户的容量与文件数上限，设为 `0` 表示不限制。配额计数在 SQLite 事务内预留，上传失败会回滚，删除会释放计数。启用账户后，上传对象使用 `users/<user-id>/` 前缀，图库和删除按账户隔离，`/i/` 原图直链与 `/v/` 变体仍公开，符合图床分享语义。启用账户时不会复用其他账户的 SHA-256 秒传索引，避免跨账户对象推断。
+
+`RATE_LIMIT_LOGIN_PER_MINUTE`、`RATE_LIMIT_UPLOAD_PER_MINUTE` 和 `RATE_LIMIT_API_PER_MINUTE` 是每分钟的进程内滑动窗口限制。登录按来源地址限速，登录后的接口按账户限速。限制超出时返回 HTTP 429 和清晰错误消息。限速状态不写入磁盘，适合单进程单二进制部署，重启后会清空。
+
 示例变量只在 `.env.example` 中提供变量名和空值，项目源码、测试、日志和文档不包含任何凭据。
 
 ## Docker

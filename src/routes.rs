@@ -1,4 +1,5 @@
 use crate::{
+    auth::{AuthStore, Identity, TokenInfo},
     config::AppConfig,
     error::{api_error, ApiResult},
     metrics::AppMetrics,
@@ -27,6 +28,7 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     pub storage: Storage,
     pub metrics: Arc<AppMetrics>,
+    pub auth: Option<Arc<AuthStore>>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct ImageItem {
@@ -54,6 +56,129 @@ pub struct ImageQuery {
 #[derive(Debug, Deserialize)]
 pub struct DeleteRequest {
     pub keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+#[derive(Debug, Deserialize)]
+pub struct TokenRequest {
+    pub name: String,
+}
+
+pub async fn auth_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<LoginRequest>,
+) -> ApiResult<Response> {
+    let Some(auth) = state.auth.as_ref() else {
+        return Ok(Json(json!({"authenticated": false})).into_response());
+    };
+    let key = format!("{}:{}", rate_key(&headers), body.username.trim());
+    if !auth.allow_rate("login", &key) {
+        return Err(api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "登录尝试过于频繁，请稍后再试",
+        ));
+    }
+    let (user, session, csrf) = auth.login(body.username.trim(), &body.password)?;
+    let mut response = Json(json!({"authenticated": true, "username": user.username, "quota_bytes": user.quota_bytes, "quota_files": user.quota_files, "used_bytes": user.used_bytes, "used_files": user.used_files})).into_response();
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&auth.session_cookie(&session)).unwrap(),
+    );
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&auth.csrf_cookie(&csrf)).unwrap(),
+    );
+    Ok(response)
+}
+
+pub async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+    let Some(auth) = state.auth.as_ref() else {
+        return Ok(Json(json!({"authenticated": false})).into_response());
+    };
+    if let Some(identity) = auth.identity_from_headers(&headers)? {
+        if !auth.csrf_valid(&identity, &headers) {
+            return Err(api_error(StatusCode::FORBIDDEN, "缺少或无效的 CSRF Token"));
+        }
+        auth.audit(Some(identity.user.id), "logout", json!({}));
+    }
+    auth.logout(&headers);
+    let mut response = Json(json!({"authenticated": false})).into_response();
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&auth.clear_session_cookie()).unwrap(),
+    );
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&auth.clear_csrf_cookie()).unwrap(),
+    );
+    Ok(response)
+}
+
+pub async fn auth_me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let Some(auth) = state.auth.as_ref() else {
+        return Ok(Json(json!({"authenticated": false, "auth_enabled": false})));
+    };
+    let Some(identity) = auth.identity_from_headers(&headers)? else {
+        return Ok(Json(json!({"authenticated": false, "auth_enabled": true})));
+    };
+    check_api_rate(&state, &headers, Some(&identity))?;
+    Ok(Json(
+        json!({"authenticated": true, "auth_enabled": true, "username": identity.user.username, "quota_bytes": identity.user.quota_bytes, "quota_files": identity.user.quota_files, "used_bytes": identity.user.used_bytes, "used_files": identity.user.used_files}),
+    ))
+}
+
+pub async fn list_tokens(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<TokenInfo>>> {
+    let identity = require_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    let Some(auth) = state.auth.as_ref() else {
+        return Ok(Json(Vec::new()));
+    };
+    Ok(Json(auth.list_tokens(
+        identity.map(|value| value.user.id).unwrap_or_default(),
+    )?))
+}
+
+pub async fn create_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TokenRequest>,
+) -> ApiResult<Response> {
+    let identity = require_write_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    let Some(auth) = state.auth.as_ref() else {
+        return Err(api_error(StatusCode::NOT_IMPLEMENTED, "鉴权未启用"));
+    };
+    let identity = identity.ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "请先登录"))?;
+    let (info, token) = auth.create_token(identity.user.id, &body.name)?;
+    Ok(Json(json!({"token": token, "id": info.id, "name": info.name, "created_at": info.created_at, "warning": "Token 只显示这一次，请立即保存"})).into_response())
+}
+
+pub async fn revoke_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let identity = require_write_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    let Some(auth) = state.auth.as_ref() else {
+        return Err(api_error(StatusCode::NOT_IMPLEMENTED, "鉴权未启用"));
+    };
+    auth.revoke_token(
+        identity
+            .ok_or_else(|| api_error(StatusCode::UNAUTHORIZED, "请先登录"))?
+            .user
+            .id,
+        id,
+    )?;
+    Ok(Json(json!({"revoked": true})))
 }
 pub async fn health(State(state): State<AppState>) -> Response {
     let readiness = if state.config.storage_configured() {
@@ -112,11 +237,30 @@ pub async fn upload(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> ApiResult<Json<ImageItem>> {
-    if !authorized(&headers, &state.config) {
-        return Err(api_error(
-            StatusCode::UNAUTHORIZED,
-            "上传未开放匿名访问，请提供 X-Upload-Token",
-        ));
+    let identity = if state.auth.is_some() {
+        require_write_identity(&state, &headers)?
+    } else {
+        if !authorized(&headers, &state.config) {
+            return Err(api_error(
+                StatusCode::UNAUTHORIZED,
+                "上传未开放匿名访问，请提供 X-Upload-Token",
+            ));
+        }
+        None
+    };
+    if let Some(auth) = state.auth.as_ref() {
+        if !auth.allow_rate(
+            "upload",
+            &identity
+                .as_ref()
+                .map(|value| value.user.id.to_string())
+                .unwrap_or_else(|| rate_key(&headers)),
+        ) {
+            return Err(api_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "上传请求过于频繁，请稍后再试",
+            ));
+        }
     }
     let mut filename = "image".to_owned();
     let mut content_type = String::new();
@@ -180,26 +324,36 @@ pub async fn upload(
         content_type
     };
     let digest = sha256_digest(&bytes);
-    if let Some(existing) = state.storage.find_by_sha256(&digest).await? {
-        info!(
-            key = %existing.key,
-            sha256 = %digest,
-            "image upload deduplicated"
-        );
-        return Ok(Json(ImageItem {
-            key: existing.key.clone(),
-            url: state.storage.public_link(&existing.key),
-            size: existing.size,
-            uploaded_at: existing.uploaded_at,
-            content_type: existing.content_type,
-            thumbnail_url: Some(state.storage.public_link(&thumbnail_key(&existing.key))),
-            width: existing.width,
-            height: existing.height,
-            variant_url: Some(state.storage.variant_link(&existing.key)),
-        }));
+    if state.auth.is_none() {
+        if let Some(existing) = state.storage.find_by_sha256(&digest).await? {
+            info!(
+                key = %existing.key,
+                sha256 = %digest,
+                "image upload deduplicated"
+            );
+            return Ok(Json(ImageItem {
+                key: existing.key.clone(),
+                url: state.storage.public_link(&existing.key),
+                size: existing.size,
+                uploaded_at: existing.uploaded_at,
+                content_type: existing.content_type,
+                thumbnail_url: Some(state.storage.public_link(&thumbnail_key(&existing.key))),
+                width: existing.width,
+                height: existing.height,
+                variant_url: Some(state.storage.variant_link(&existing.key)),
+            }));
+        }
+    }
+    let reserved_user = identity.as_ref().map(|value| value.user.id);
+    if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
+        auth.reserve_quota(user_id, bytes.len() as u64)?;
     }
     let key = format!(
-        "{}/{}-{}",
+        "{}{}/{}-{}",
+        identity
+            .as_ref()
+            .map(|value| format!("users/{}/", value.user.id))
+            .unwrap_or_default(),
         Utc::now().format("%Y/%m/%d"),
         Uuid::new_v4(),
         filename
@@ -215,10 +369,19 @@ pub async fn upload(
     metadata.insert("sha256".to_owned(), digest.clone());
     metadata.insert("size".to_owned(), size.to_string());
     metadata.insert("uploaded-at".to_owned(), uploaded_at.clone());
-    state
+    if let Some(user_id) = reserved_user {
+        metadata.insert("owner-id".to_owned(), user_id.to_string());
+    }
+    if let Err(error) = state
         .storage
         .put_with_metadata(&key, bytes, &content_type, dimensions, metadata)
-        .await?;
+        .await
+    {
+        if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
+            auth.release_quota(user_id, size as u64);
+        }
+        return Err(error);
+    }
     let thumb_key = thumbnail.as_ref().map(|_| thumbnail_key(&key));
     if let (Some(thumbnail_key), Some(thumbnail_bytes)) = (&thumb_key, thumbnail) {
         if let Err(error) = state
@@ -227,19 +390,30 @@ pub async fn upload(
             .await
         {
             let _ = state.storage.delete(&key).await;
+            if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
+                auth.release_quota(user_id, size as u64);
+            }
             return Err(error);
         }
     }
-    if let Err(error) = state
-        .storage
-        .put_sha256_index(&digest, &key, size, &content_type, &uploaded_at, dimensions)
-        .await
-    {
-        let _ = state.storage.delete(&key).await;
-        if thumb_key.is_some() {
-            let _ = state.storage.delete(&thumbnail_key(&key)).await;
+    if state.auth.is_none() {
+        if let Err(error) = state
+            .storage
+            .put_sha256_index(&digest, &key, size, &content_type, &uploaded_at, dimensions)
+            .await
+        {
+            let _ = state.storage.delete(&key).await;
+            if thumb_key.is_some() {
+                let _ = state.storage.delete(&thumbnail_key(&key)).await;
+            }
+            if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
+                auth.release_quota(user_id, size as u64);
+            }
+            return Err(error);
         }
-        return Err(error);
+    }
+    if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
+        auth.audit(Some(user_id), "upload", json!({"key": key, "bytes": size}));
     }
     info!(key = %key, bytes = size, thumbnail = thumb_key.is_some(), "image uploaded");
     Ok(Json(ImageItem {
@@ -258,8 +432,24 @@ pub async fn upload(
 }
 pub async fn list_images(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<ImageQuery>,
 ) -> ApiResult<Json<Value>> {
+    let identity = require_identity(&state, &headers)?;
+    if let Some(auth) = state.auth.as_ref() {
+        if !auth.allow_rate(
+            "api",
+            &identity
+                .as_ref()
+                .map(|value| value.user.id.to_string())
+                .unwrap_or_else(|| rate_key(&headers)),
+        ) {
+            return Err(api_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "接口请求过于频繁，请稍后再试",
+            ));
+        }
+    }
     let client = state.storage.require_client("S3 未配置，图库暂不可用")?;
     let bucket = state.storage.bucket()?;
     let sort = normalize_sort(query.sort.as_deref());
@@ -267,10 +457,18 @@ pub async fn list_images(
     let limit = query.limit.unwrap_or(40).clamp(1, 100);
     let boundary = decode_cursor(query.cursor.as_deref(), &search, sort, limit)?;
     let objects = list_all_objects(client, bucket).await?;
+    let prefix = identity
+        .as_ref()
+        .map(|value| format!("users/{}/", value.user.id));
     let mut items = Vec::new();
     for object in objects {
         let Some(key) = object.key else { continue };
-        if key.starts_with("_thumbs/") || key.starts_with("_index/") {
+        if let Some(prefix) = &prefix {
+            if !key.starts_with(prefix) {
+                continue;
+            }
+        }
+        if private_object_key(&key) {
             continue;
         }
         if !search.is_empty() && !key.to_lowercase().contains(&search.to_lowercase()) {
@@ -438,12 +636,17 @@ pub async fn delete_images(
     headers: HeaderMap,
     Json(body): Json<DeleteRequest>,
 ) -> ApiResult<Json<Value>> {
-    if !authorized(&headers, &state.config) {
-        return Err(api_error(
-            StatusCode::UNAUTHORIZED,
-            "删除未开放匿名访问，请提供 X-Upload-Token",
-        ));
-    }
+    let identity = if state.auth.is_some() {
+        require_write_identity(&state, &headers)?
+    } else {
+        if !authorized(&headers, &state.config) {
+            return Err(api_error(
+                StatusCode::UNAUTHORIZED,
+                "删除未开放匿名访问，请提供 X-Upload-Token",
+            ));
+        }
+        None
+    };
     let client = state
         .storage
         .require_client("S3 未配置，删除功能暂不可用")?;
@@ -458,6 +661,12 @@ pub async fn delete_images(
         if !valid_object_key(key) {
             return Err(api_error(StatusCode::BAD_REQUEST, "非法对象键"));
         }
+        if let Some(user) = &identity {
+            if !key.starts_with(&format!("users/{}/", user.user.id)) {
+                return Err(api_error(StatusCode::FORBIDDEN, "不能删除其他账户的对象"));
+            }
+        }
+        let object_size = state.storage.object_size(key).await;
         let digest = state.storage.sha256_for_object(key).await;
         client
             .delete_object()
@@ -481,10 +690,21 @@ pub async fn delete_images(
                 "variant cache delete failed after original deletion"
             );
         }
-        if let Some(digest) = digest {
-            if let Err(error) = state.storage.delete_sha256_index(&digest).await {
-                error!(key, digest = %digest, ?error, "SHA-256 index delete failed after original deletion");
+        if state.auth.is_none() {
+            if let Some(digest) = digest {
+                if let Err(error) = state.storage.delete_sha256_index(&digest).await {
+                    error!(key, digest = %digest, ?error, "SHA-256 index delete failed after original deletion");
+                }
             }
+        }
+        if let (Some(auth), Some(user_id)) = (
+            state.auth.as_ref(),
+            identity.as_ref().map(|value| value.user.id),
+        ) {
+            if let Some(object_size) = object_size {
+                auth.release_quota(user_id, object_size as u64);
+            }
+            auth.audit(Some(user_id), "delete", json!({"key": key}));
         }
     }
     info!(count = body.keys.len(), "images deleted");
@@ -495,7 +715,7 @@ pub async fn direct_link(
     Path(key): Path<String>,
     Query(query): Query<VariantQuery>,
 ) -> ApiResult<Response> {
-    if !valid_object_key(&key) {
+    if !valid_object_key(&key) || private_object_key(&key) {
         return Err(api_error(StatusCode::BAD_REQUEST, "非法对象键"));
     }
     if let Some(spec) = query.to_spec(false)? {
@@ -791,6 +1011,65 @@ fn authorized(headers: &HeaderMap, config: &AppConfig) -> bool {
         .get("x-upload-token")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value == expected)
+}
+
+fn rate_key(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .or_else(|| headers.get("x-real-ip"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("shared")
+        .to_owned()
+}
+
+fn check_api_rate(
+    state: &AppState,
+    headers: &HeaderMap,
+    identity: Option<&Identity>,
+) -> ApiResult<()> {
+    if let Some(auth) = state.auth.as_ref() {
+        let key = identity
+            .map(|value| value.user.id.to_string())
+            .unwrap_or_else(|| rate_key(headers));
+        if !auth.allow_rate("api", &key) {
+            return Err(api_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "接口请求过于频繁，请稍后再试",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn require_identity(state: &AppState, headers: &HeaderMap) -> ApiResult<Option<Identity>> {
+    state
+        .auth
+        .as_ref()
+        .map(|auth| auth.identity_from_headers(headers))
+        .unwrap_or(Ok(None))
+        .and_then(|identity| {
+            if state.auth.is_some() && identity.is_none() {
+                Err(api_error(
+                    StatusCode::UNAUTHORIZED,
+                    "请先登录或提供 Bearer API Token",
+                ))
+            } else {
+                Ok(identity)
+            }
+        })
+}
+
+fn require_write_identity(state: &AppState, headers: &HeaderMap) -> ApiResult<Option<Identity>> {
+    let identity = require_identity(state, headers)?;
+    if let (Some(auth), Some(identity)) = (state.auth.as_ref(), identity.as_ref()) {
+        if !auth.csrf_valid(identity, headers) {
+            return Err(api_error(StatusCode::FORBIDDEN, "缺少或无效的 CSRF Token"));
+        }
+    }
+    Ok(identity)
 }
 fn safe_filename(name: &str) -> String {
     let result: String = name

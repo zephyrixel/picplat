@@ -3,6 +3,27 @@
 .brand em { font-size:10px; color:var(--muted); font-style:normal; font-weight:500; padding:3px 7px; border:1px solid var(--line); border-radius:5px }
 .brand-mark { display:grid; place-items:center; width:28px; height:28px; border-radius:8px; color:#fff; background:linear-gradient(135deg,#9b8aff,#6f60ec); box-shadow:0 5px 20px #6f60ec55 }
 .top-actions { display:flex; gap:8px }
+.auth-area { display:flex; align-items:center; gap:2px; position:relative }
+.auth-button { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--muted); padding:8px 10px; font-size:11px }
+.auth-button:hover { color:var(--text); border-color:var(--primary) }
+.auth-quota { color:var(--primary); font:10px 'DM Mono',monospace }
+.auth-popover { position:absolute; z-index:30; top:43px; right:0; width:260px; padding:16px; background:var(--surface); border:1px solid var(--line); border-radius:12px; box-shadow:0 20px 50px #0006 }
+.auth-popover form { display:grid; gap:9px }
+.auth-popover form strong { font-size:13px; margin-bottom:3px }
+.auth-popover input { width:100%; border:1px solid var(--line); border-radius:7px; color:var(--text); background:var(--surface2); padding:8px 9px; font-size:11px; outline:none }
+.auth-popover input:focus { border-color:var(--primary) }
+.auth-close { position:absolute; right:7px; top:7px }
+.token-heading { display:flex; align-items:center; justify-content:space-between; font-size:12px }
+.token-heading strong { display:flex; align-items:center; gap:6px }
+.token-create { display:flex; gap:6px; margin:13px 0 8px }
+.token-create input { flex:1; min-width:0 }
+.token-row { display:flex; align-items:center; justify-content:space-between; padding:9px 0; border-top:1px solid var(--line) }
+.token-row strong,.token-row small { display:block }
+.token-row strong { font-size:11px }
+.token-row small,.quota-note { color:var(--muted); font-size:9px; margin-top:3px }
+.new-token { display:flex; gap:6px; align-items:center; margin-top:12px; padding:8px; background:#52d6a411; border:1px solid #52d6a433; border-radius:7px }
+.new-token small { color:var(--green); font-size:9px }
+.new-token code { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; font-size:9px }
 .content { max-width:1180px; margin:auto; padding:70px 28px 40px }
 .hero { display:flex; justify-content:space-between; align-items:center; margin-bottom:48px }
 .eyebrow { color:var(--primary); font:500 10px 'DM Mono', monospace; letter-spacing:1.7px; margin:0 0 16px }

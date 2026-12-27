@@ -19,10 +19,25 @@ services:
       ALLOW_NON_IMAGE: ${ALLOW_NON_IMAGE:-false}
       ALLOW_ANONYMOUS_UPLOAD: ${ALLOW_ANONYMOUS_UPLOAD:-true}
       UPLOAD_TOKEN: ${UPLOAD_TOKEN:-}
+      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      AUTH_DB_PATH: ${AUTH_DB_PATH:-/data/picplat-auth.sqlite}
+      AUTH_ADMIN_USERNAME: ${AUTH_ADMIN_USERNAME:-}
+      AUTH_ADMIN_PASSWORD: ${AUTH_ADMIN_PASSWORD:-}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+      AUTH_SESSION_HOURS: ${AUTH_SESSION_HOURS:-24}
+      USER_QUOTA_BYTES: ${USER_QUOTA_BYTES:-0}
+      USER_QUOTA_FILES: ${USER_QUOTA_FILES:-0}
+      RATE_LIMIT_UPLOAD_PER_MINUTE: ${RATE_LIMIT_UPLOAD_PER_MINUTE:-30}
+      RATE_LIMIT_API_PER_MINUTE: ${RATE_LIMIT_API_PER_MINUTE:-120}
+      RATE_LIMIT_LOGIN_PER_MINUTE: ${RATE_LIMIT_LOGIN_PER_MINUTE:-10}
       RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - picplat-data:/data
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:3000/api/health"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
+volumes:
+  picplat-data:

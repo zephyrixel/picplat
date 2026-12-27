@@ -203,6 +203,18 @@ impl Storage {
             .await
             .is_ok()
     }
+    pub async fn object_size(&self, key: &str) -> Option<i64> {
+        let client = self.client.as_ref()?;
+        let bucket = self.config.bucket.as_deref()?;
+        client
+            .head_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .ok()
+            .and_then(|response| response.content_length())
+    }
     pub async fn get_object(&self, key: &str) -> ApiResult<Vec<u8>> {
         let client = self.require_client("S3 未配置，图片变体暂不可用")?;
         let bucket = self.bucket()?;

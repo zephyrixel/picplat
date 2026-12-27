@@ -14,6 +14,17 @@ pub struct AppConfig {
     pub allow_non_image: bool,
     pub allow_anonymous_upload: bool,
     pub upload_token: Option<String>,
+    pub auth_enabled: bool,
+    pub auth_db_path: String,
+    pub bootstrap_username: Option<String>,
+    pub bootstrap_password: Option<String>,
+    pub auth_cookie_secure: bool,
+    pub auth_session_hours: i64,
+    pub user_quota_bytes: u64,
+    pub user_quota_files: u64,
+    pub rate_limit_upload: u32,
+    pub rate_limit_api: u32,
+    pub rate_limit_login: u32,
 }
 impl AppConfig {
     pub fn from_env() -> Self {
@@ -40,6 +51,35 @@ impl AppConfig {
             allow_non_image: bool_env("ALLOW_NON_IMAGE", false),
             allow_anonymous_upload: bool_env("ALLOW_ANONYMOUS_UPLOAD", true),
             upload_token: non_empty("UPLOAD_TOKEN"),
+            auth_enabled: bool_env("AUTH_ENABLED", false),
+            auth_db_path: env_or("AUTH_DB_PATH", "./data/picplat-auth.sqlite"),
+            bootstrap_username: non_empty("AUTH_ADMIN_USERNAME"),
+            bootstrap_password: non_empty("AUTH_ADMIN_PASSWORD"),
+            auth_cookie_secure: bool_env("AUTH_COOKIE_SECURE", false),
+            auth_session_hours: env::var("AUTH_SESSION_HOURS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(24),
+            user_quota_bytes: env::var("USER_QUOTA_BYTES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            user_quota_files: env::var("USER_QUOTA_FILES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            rate_limit_upload: env::var("RATE_LIMIT_UPLOAD_PER_MINUTE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30),
+            rate_limit_api: env::var("RATE_LIMIT_API_PER_MINUTE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(120),
+            rate_limit_login: env::var("RATE_LIMIT_LOGIN_PER_MINUTE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10),
         }
     }
     pub fn storage_configured(&self) -> bool {
@@ -57,4 +97,35 @@ fn bool_env(name: &str, default: bool) -> bool {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+#[cfg(test)]
+impl AppConfig {
+    pub fn test_auth_defaults(path: std::path::PathBuf) -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 3000,
+            bucket: None,
+            region: "us-east-1".into(),
+            endpoint: None,
+            s3_public_base_url: None,
+            public_base_url: None,
+            max_upload_bytes: 10 * 1024 * 1024,
+            thumbnail_max_dimension: 640,
+            allow_non_image: false,
+            allow_anonymous_upload: true,
+            upload_token: None,
+            auth_enabled: true,
+            auth_db_path: path.to_string_lossy().into(),
+            bootstrap_username: Some(format!("user_{}", uuid::Uuid::new_v4())),
+            bootstrap_password: Some(format!("pw_{}", uuid::Uuid::new_v4())),
+            auth_cookie_secure: false,
+            auth_session_hours: 24,
+            user_quota_bytes: 5,
+            user_quota_files: 1,
+            rate_limit_upload: 1,
+            rate_limit_api: 1,
+            rate_limit_login: 1,
+        }
+    }
 }

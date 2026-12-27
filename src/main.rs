@@ -1,3 +1,4 @@
+mod auth;
 mod config;
 mod error;
 mod metrics;
@@ -10,13 +11,14 @@ use axum::{
     http::{header, Request},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use config::AppConfig;
 use routes::{
-    delete_images, direct_link, health, image_variant, list_images, metrics as metrics_endpoint,
-    upload, AppState,
+    auth_login, auth_logout, auth_me, create_token, delete_images, direct_link, health,
+    image_variant, list_images, list_tokens, metrics as metrics_endpoint, revoke_token, upload,
+    AppState,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
@@ -32,16 +34,23 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let config = Arc::new(AppConfig::from_env());
     let storage = storage::Storage::from_config(config.clone()).await;
+    let auth = auth::AuthStore::open(&config)?.map(Arc::new);
     let app_state = AppState {
         config: config.clone(),
         storage,
         metrics: Arc::new(metrics::AppMetrics::new()),
+        auth,
     };
     let max_body =
         usize::try_from(config.max_upload_bytes.saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
     let addr = format!("{}:{}", config.host, config.port);
     let app = Router::new()
         .route("/api/health", get(health))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
+        .route("/api/auth/me", get(auth_me))
+        .route("/api/auth/tokens", get(list_tokens).post(create_token))
+        .route("/api/auth/tokens/:id", delete(revoke_token))
         .route("/metrics", get(metrics_endpoint))
         .route("/api/upload", post(upload))
         .route("/api/images", get(list_images).delete(delete_images))

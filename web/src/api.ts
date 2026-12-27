@@ -1,11 +1,26 @@
 import type { GalleryPage, ImageItem, SortMode } from './types'
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const headers = new Headers(init?.headers)
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    const csrf = document.cookie.split('; ').find(value => value.startsWith('picplat_csrf='))?.split('=').slice(1).join('=')
+    if (csrf) headers.set('x-csrf-token', decodeURIComponent(csrf))
+  }
+  const response = await fetch(path, { ...init, headers, credentials: 'same-origin' })
   const data = await response.json().catch(() => ({ error: `请求失败（${response.status}）` }))
   if (!response.ok) throw new Error(data.error || data.message || `请求失败（${response.status}）`)
   return data as T
 }
+
+export type AuthInfo = { authenticated: boolean; auth_enabled: boolean; username?: string; quota_bytes?: number; quota_files?: number; used_bytes?: number; used_files?: number }
+export type TokenInfo = { id: number; name: string; created_at: string }
+export const authMe = () => api<AuthInfo>('/api/auth/me')
+export const login = (username: string, password: string) => api<AuthInfo>('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password }) })
+export const logout = () => api<AuthInfo>('/api/auth/logout', { method: 'POST' })
+export const listTokens = () => api<TokenInfo[]>('/api/auth/tokens')
+export const createToken = (name: string) => api<TokenInfo & { token: string; warning: string }>('/api/auth/tokens', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })
+export const revokeToken = (id: number) => api(`/api/auth/tokens/${id}`, { method: 'DELETE' })
 
 export function uploadFile(file: File, onProgress: (progress: number) => void, signal?: AbortSignal): Promise<ImageItem> {
   return new Promise((resolve, reject) => {
@@ -13,6 +28,9 @@ export function uploadFile(file: File, onProgress: (progress: number) => void, s
     body.append('file', file)
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/upload')
+    xhr.withCredentials = true
+    const csrf = document.cookie.split('; ').find(value => value.startsWith('picplat_csrf='))?.split('=').slice(1).join('=')
+    if (csrf) xhr.setRequestHeader('x-csrf-token', decodeURIComponent(csrf))
     xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress(Math.round(event.loaded / event.total * 100)) }
     const cleanup = () => signal?.removeEventListener('abort', abort)
     const abort = () => xhr.abort()
