@@ -30,4 +30,6 @@
 .notice strong { font-size:12px }
 .notice p { margin:3px 0 0; color:var(--muted); font-size:11px }
 .bulkbar { justify-content:space-between; color:var(--muted); background:var(--surface2); border-color:var(--line) }
+.load-more { display:flex; justify-content:center; padding:8px 0 4px }
+.load-more button:disabled { cursor:wait; opacity:.65 }
 .danger-btn { color:var(--danger); background:#ff6e8510; border-color:#ff6e8533 }

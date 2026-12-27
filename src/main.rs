@@ -1,5 +1,6 @@
 mod config;
 mod error;
+mod metrics;
 mod routes;
 mod storage;
 
@@ -13,25 +14,34 @@ use axum::{
     Router,
 };
 use config::AppConfig;
-use routes::{delete_images, direct_link, health, list_images, upload, AppState};
+use routes::{
+    delete_images, direct_link, health, list_images, metrics as metrics_endpoint, upload, AppState,
+};
 use std::{path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
 use tower_http::{services::ServeDir, trace::TraceLayer};
-use tracing::info;
+use tracing::{info, Instrument};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .json()
         .init();
     let config = Arc::new(AppConfig::from_env());
     let storage = storage::Storage::from_config(config.clone()).await;
+    let app_state = AppState {
+        config: config.clone(),
+        storage,
+        metrics: Arc::new(metrics::AppMetrics::new()),
+    };
     let max_body =
         usize::try_from(config.max_upload_bytes.saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
     let addr = format!("{}:{}", config.host, config.port);
     let app = Router::new()
         .route("/api/health", get(health))
+        .route("/metrics", get(metrics_endpoint))
         .route("/api/upload", post(upload))
         .route("/api/images", get(list_images).delete(delete_images))
         .route("/i/*key", get(direct_link))
@@ -40,12 +50,50 @@ async fn main() -> anyhow::Result<()> {
         )
         .layer(DefaultBodyLimit::max(max_body))
         .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            request_context,
+        ))
         .layer(TraceLayer::new_for_http())
-        .with_state(AppState { config, storage });
+        .with_state(app_state);
     let listener = TcpListener::bind(&addr).await?;
     info!(address = %addr, "picplat server listening");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+async fn request_context(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Response {
+    let request_id = request
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| (8..=128).contains(&value.len()))
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let method = request.method().to_string();
+    let path = request.uri().path().to_owned();
+    let started = std::time::Instant::now();
+    request.extensions_mut().insert(request_id.clone());
+    let span = tracing::info_span!("http_request", request_id = %request_id, method = %method, path = %path);
+    let mut response = next.run(request).instrument(span).await;
+    let status = response.status();
+    let metrics_path = if path.starts_with("/i/") {
+        "/i/*key"
+    } else {
+        path.as_str()
+    };
+    state
+        .metrics
+        .observe_request(&method, metrics_path, status.as_u16(), started);
+    info!(request_id = %request_id, method = %method, path = %path, status = status.as_u16(), "HTTP request completed");
+    if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    response
 }
 
 async fn security_headers(request: Request<Body>, next: Next) -> Response {

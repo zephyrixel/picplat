@@ -1,6 +1,7 @@
 use crate::{
     config::AppConfig,
     error::{api_error, ApiResult},
+    metrics::AppMetrics,
     storage::Storage,
 };
 use axum::{
@@ -9,13 +10,16 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     Json,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
 use image::GenericImageView;
 use image::{DynamicImage, ImageFormat};
 use mime_guess::MimeGuess;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{io::Cursor, sync::Arc};
+use sha2::{Digest, Sha256};
+use std::{io::Cursor, sync::Arc, time::Duration};
+use tokio::time::timeout;
 use tracing::{error, info};
 use uuid::Uuid;
 
@@ -23,8 +27,9 @@ use uuid::Uuid;
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub storage: Storage,
+    pub metrics: Arc<AppMetrics>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ImageItem {
     pub key: String,
     pub url: String,
@@ -42,21 +47,64 @@ pub struct ImageItem {
 pub struct ImageQuery {
     pub q: Option<String>,
     pub sort: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<usize>,
 }
 #[derive(Debug, Deserialize)]
 pub struct DeleteRequest {
     pub keys: Vec<String>,
 }
-pub async fn health(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({
-        "status": "ok",
+pub async fn health(State(state): State<AppState>) -> Response {
+    let readiness = if state.config.storage_configured() {
+        match timeout(Duration::from_secs(3), state.storage.readiness()).await {
+            Ok(Ok(())) => json!({ "ready": true }),
+            Ok(Err(error)) => json!({ "ready": false, "error": error }),
+            Err(_) => json!({ "ready": false, "error": "S3 readiness check timed out" }),
+        }
+    } else {
+        json!({ "ready": false, "error": "S3 未配置" })
+    };
+    let storage_ready = readiness
+        .get("ready")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let status = if !state.config.storage_configured() || storage_ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(json!({
+        "status": if storage_ready || !state.config.storage_configured() { "ok" } else { "degraded" },
         "version": env!("CARGO_PKG_VERSION"),
         "storage_configured": state.config.storage_configured(),
         "storage_mode": if state.config.storage_configured() { "s3" } else { "unconfigured" },
         "bucket": state.config.bucket,
+        "storage_ready": readiness,
         "max_upload_bytes": state.config.max_upload_bytes,
         "thumbnail_max_dimension": state.config.thumbnail_max_dimension,
-    }))
+    })),
+    )
+        .into_response()
+}
+pub async fn metrics(State(state): State<AppState>) -> Response {
+    match state.metrics.render() {
+        Ok(body) => (
+            StatusCode::OK,
+            [(
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            )],
+            body,
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("metrics encoding failed: {error}") })),
+        )
+            .into_response(),
+    }
 }
 pub async fn upload(
     State(state): State<AppState>,
@@ -130,6 +178,24 @@ pub async fn upload(
     } else {
         content_type
     };
+    let digest = sha256_digest(&bytes);
+    if let Some(existing) = state.storage.find_by_sha256(&digest).await? {
+        info!(
+            key = %existing.key,
+            sha256 = %digest,
+            "image upload deduplicated"
+        );
+        return Ok(Json(ImageItem {
+            key: existing.key.clone(),
+            url: state.storage.public_link(&existing.key),
+            size: existing.size,
+            uploaded_at: existing.uploaded_at,
+            content_type: existing.content_type,
+            thumbnail_url: Some(state.storage.public_link(&thumbnail_key(&existing.key))),
+            width: existing.width,
+            height: existing.height,
+        }));
+    }
     let key = format!(
         "{}/{}-{}",
         Utc::now().format("%Y/%m/%d"),
@@ -142,12 +208,17 @@ pub async fn upload(
         .map(|image| encode_thumbnail(image, state.config.thumbnail_max_dimension))
         .transpose()
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "生成缩略图失败"))?;
+    let uploaded_at = Utc::now().to_rfc3339();
+    let mut metadata = std::collections::HashMap::new();
+    metadata.insert("sha256".to_owned(), digest.clone());
+    metadata.insert("size".to_owned(), size.to_string());
+    metadata.insert("uploaded-at".to_owned(), uploaded_at.clone());
     state
         .storage
-        .put(&key, bytes, &content_type, dimensions)
+        .put_with_metadata(&key, bytes, &content_type, dimensions, metadata)
         .await?;
-    let thumbnail_key = thumbnail.as_ref().map(|_| thumbnail_key(&key));
-    if let (Some(thumbnail_key), Some(thumbnail_bytes)) = (&thumbnail_key, thumbnail) {
+    let thumb_key = thumbnail.as_ref().map(|_| thumbnail_key(&key));
+    if let (Some(thumbnail_key), Some(thumbnail_bytes)) = (&thumb_key, thumbnail) {
         if let Err(error) = state
             .storage
             .put(thumbnail_key, thumbnail_bytes, "image/webp", dimensions)
@@ -157,14 +228,25 @@ pub async fn upload(
             return Err(error);
         }
     }
-    info!(key = %key, bytes = size, thumbnail = thumbnail_key.is_some(), "image uploaded");
+    if let Err(error) = state
+        .storage
+        .put_sha256_index(&digest, &key, size, &content_type, &uploaded_at, dimensions)
+        .await
+    {
+        let _ = state.storage.delete(&key).await;
+        if thumb_key.is_some() {
+            let _ = state.storage.delete(&thumbnail_key(&key)).await;
+        }
+        return Err(error);
+    }
+    info!(key = %key, bytes = size, thumbnail = thumb_key.is_some(), "image uploaded");
     Ok(Json(ImageItem {
         key: key.clone(),
         url: state.storage.public_link(&key),
         size,
-        uploaded_at: Utc::now().to_rfc3339(),
+        uploaded_at,
         content_type,
-        thumbnail_url: thumbnail_key
+        thumbnail_url: thumb_key
             .as_deref()
             .map(|key| state.storage.public_link(key)),
         width: dimensions.map(|(width, _)| width),
@@ -177,26 +259,19 @@ pub async fn list_images(
 ) -> ApiResult<Json<Value>> {
     let client = state.storage.require_client("S3 未配置，图库暂不可用")?;
     let bucket = state.storage.bucket()?;
-    let response = client
-        .list_objects_v2()
-        .bucket(bucket)
-        .max_keys(1000)
-        .send()
-        .await
-        .map_err(|e| {
-            error!(error = %e, "S3 list failed");
-            api_error(StatusCode::BAD_GATEWAY, "无法读取对象存储，请检查 S3 配置")
-        })?;
+    let sort = normalize_sort(query.sort.as_deref());
+    let search = query.q.unwrap_or_default();
+    let limit = query.limit.unwrap_or(40).clamp(1, 100);
+    let boundary = decode_cursor(query.cursor.as_deref(), &search, sort, limit)?;
+    let objects = list_all_objects(client, bucket).await?;
     let mut items = Vec::new();
-    for object in response.contents.unwrap_or_default() {
+    for object in objects {
         let Some(key) = object.key else { continue };
-        if key.starts_with("_thumbs/") {
+        if key.starts_with("_thumbs/") || key.starts_with("_index/") {
             continue;
         }
-        if let Some(q) = &query.q {
-            if !key.to_lowercase().contains(&q.to_lowercase()) {
-                continue;
-            }
+        if !search.is_empty() && !key.to_lowercase().contains(&search.to_lowercase()) {
+            continue;
         }
         let size = object.size.unwrap_or(0);
         let uploaded_at = object
@@ -216,12 +291,143 @@ pub async fn list_images(
             height: None,
         });
     }
-    match query.sort.as_deref() {
-        Some("oldest") => items.sort_by(|a, b| a.uploaded_at.cmp(&b.uploaded_at)),
-        Some("largest") => items.sort_by(|a, b| b.size.cmp(&a.size)),
-        _ => items.sort_by(|a, b| b.uploaded_at.cmp(&a.uploaded_at)),
+    sort_items(&mut items, sort);
+    let start = boundary
+        .as_ref()
+        .and_then(|boundary| {
+            items
+                .iter()
+                .position(|item| is_after_boundary(item, boundary, sort))
+        })
+        .unwrap_or_else(|| if boundary.is_some() { items.len() } else { 0 });
+    let end = (start + limit).min(items.len());
+    let page = items[start..end].to_vec();
+    let next_cursor = if end < items.len() {
+        Some(encode_cursor(&items[end - 1], &search, sort, limit))
+    } else {
+        None
     };
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(json!({
+        "items": page,
+        "next_cursor": next_cursor,
+        "has_more": end < items.len(),
+    })))
+}
+
+async fn list_all_objects(
+    client: &aws_sdk_s3::Client,
+    bucket: &str,
+) -> ApiResult<Vec<aws_sdk_s3::types::Object>> {
+    let mut objects = Vec::new();
+    let mut continuation = None;
+    loop {
+        let mut request = client.list_objects_v2().bucket(bucket).max_keys(1000);
+        if let Some(token) = continuation.as_deref() {
+            request = request.continuation_token(token);
+        }
+        let response = request.send().await.map_err(|e| {
+            error!(error = %e, "S3 list failed");
+            api_error(StatusCode::BAD_GATEWAY, "无法读取对象存储，请检查 S3 配置")
+        })?;
+        objects.extend(response.contents.unwrap_or_default());
+        continuation = response.next_continuation_token;
+        if continuation.is_none() {
+            break;
+        }
+    }
+    Ok(objects)
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct GalleryCursor {
+    query: String,
+    sort: String,
+    limit: usize,
+    boundary: CursorBoundary,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct CursorBoundary {
+    key: String,
+    uploaded_at: String,
+    size: i64,
+}
+
+fn normalize_sort(value: Option<&str>) -> &str {
+    match value {
+        Some("oldest") => "oldest",
+        Some("largest") => "largest",
+        _ => "newest",
+    }
+}
+
+fn encode_cursor(item: &ImageItem, query: &str, sort: &str, limit: usize) -> String {
+    let cursor = GalleryCursor {
+        query: query.to_owned(),
+        sort: sort.to_owned(),
+        limit,
+        boundary: CursorBoundary {
+            key: item.key.clone(),
+            uploaded_at: item.uploaded_at.clone(),
+            size: item.size,
+        },
+    };
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).expect("gallery cursor is serializable"))
+}
+
+fn decode_cursor(
+    cursor: Option<&str>,
+    query: &str,
+    sort: &str,
+    limit: usize,
+) -> ApiResult<Option<CursorBoundary>> {
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    let bytes = URL_SAFE_NO_PAD
+        .decode(cursor)
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "图库游标无效，请重新加载图库"))?;
+    let value: GalleryCursor = serde_json::from_slice(&bytes)
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "图库游标无效，请重新加载图库"))?;
+    if value.query != query || value.sort != sort || value.limit != limit {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "图库游标与当前筛选条件不匹配，请重新加载图库",
+        ));
+    }
+    Ok(Some(value.boundary))
+}
+
+fn is_after_boundary(item: &ImageItem, boundary: &CursorBoundary, sort: &str) -> bool {
+    match sort {
+        "oldest" => {
+            item.uploaded_at > boundary.uploaded_at
+                || (item.uploaded_at == boundary.uploaded_at && item.key > boundary.key)
+        }
+        "largest" => {
+            item.size < boundary.size || (item.size == boundary.size && item.key > boundary.key)
+        }
+        _ => {
+            item.uploaded_at < boundary.uploaded_at
+                || (item.uploaded_at == boundary.uploaded_at && item.key < boundary.key)
+        }
+    }
+}
+
+fn sort_items(items: &mut [ImageItem], sort: &str) {
+    match sort {
+        "oldest" => items.sort_by(|a, b| {
+            a.uploaded_at
+                .cmp(&b.uploaded_at)
+                .then_with(|| a.key.cmp(&b.key))
+        }),
+        "largest" => items.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.key.cmp(&b.key))),
+        _ => items.sort_by(|a, b| {
+            b.uploaded_at
+                .cmp(&a.uploaded_at)
+                .then_with(|| b.key.cmp(&a.key))
+        }),
+    }
 }
 pub async fn delete_images(
     State(state): State<AppState>,
@@ -248,6 +454,7 @@ pub async fn delete_images(
         if !valid_object_key(key) {
             return Err(api_error(StatusCode::BAD_REQUEST, "非法对象键"));
         }
+        let digest = state.storage.sha256_for_object(key).await;
         client
             .delete_object()
             .bucket(bucket)
@@ -261,6 +468,11 @@ pub async fn delete_images(
         if let Err((status, _)) = state.storage.delete(&thumbnail_key(key)).await {
             if status != StatusCode::SERVICE_UNAVAILABLE {
                 error!(key, "thumbnail delete failed after original deletion");
+            }
+        }
+        if let Some(digest) = digest {
+            if let Err(error) = state.storage.delete_sha256_index(&digest).await {
+                error!(key, digest = %digest, ?error, "SHA-256 index delete failed after original deletion");
             }
         }
     }
@@ -294,6 +506,10 @@ fn image_media_type(bytes: &[u8]) -> Option<&'static str> {
         ImageFormat::WebP => Some("image/webp"),
         _ => None,
     }
+}
+
+fn sha256_digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn encode_thumbnail(image: &DynamicImage, max_dimension: u32) -> image::ImageResult<Vec<u8>> {
@@ -375,6 +591,75 @@ mod tests {
         assert_eq!(
             thumbnail_key("2026/12/27/a.png"),
             "_thumbs/2026/12/27/a.png.webp"
+        );
+    }
+    #[test]
+    fn gallery_cursor_is_opaque_and_bound_to_filters() {
+        let item = ImageItem {
+            key: "last.png".into(),
+            url: String::new(),
+            size: 40,
+            uploaded_at: "2026-12-27T00:00:00Z".into(),
+            content_type: "image/png".into(),
+            thumbnail_url: None,
+            width: None,
+            height: None,
+        };
+        let cursor = encode_cursor(&item, "holiday", "largest", 40);
+        let boundary = decode_cursor(Some(&cursor), "holiday", "largest", 40)
+            .unwrap()
+            .expect("cursor boundary");
+        assert_eq!(boundary.key, "last.png");
+        assert!(decode_cursor(Some(&cursor), "other", "largest", 40).is_err());
+        assert!(decode_cursor(Some(&cursor), "holiday", "largest", 20).is_err());
+        assert!(decode_cursor(Some("broken"), "holiday", "largest", 40).is_err());
+    }
+    #[test]
+    fn sha256_digest_is_stable() {
+        assert_eq!(
+            sha256_digest(b"picplat"),
+            "bf3c05ea140d755c48acde26dcfd27467686429a486d62d3b95f76d2e1a79fac"
+        );
+    }
+    #[test]
+    fn gallery_sorting_has_deterministic_tie_breakers() {
+        let mut items = vec![
+            ImageItem {
+                key: "b.png".into(),
+                url: String::new(),
+                size: 10,
+                uploaded_at: "2026-12-27T00:00:00Z".into(),
+                content_type: "image/png".into(),
+                thumbnail_url: None,
+                width: None,
+                height: None,
+            },
+            ImageItem {
+                key: "a.png".into(),
+                url: String::new(),
+                size: 10,
+                uploaded_at: "2026-12-27T00:00:00Z".into(),
+                content_type: "image/png".into(),
+                thumbnail_url: None,
+                width: None,
+                height: None,
+            },
+        ];
+        sort_items(&mut items, "largest");
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.key.as_str())
+                .collect::<Vec<_>>(),
+            ["a.png", "b.png"]
+        );
+        sort_items(&mut items, "newest");
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.key.as_str())
+                .collect::<Vec<_>>(),
+            ["b.png", "a.png"]
         );
     }
 }

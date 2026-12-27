@@ -8,6 +8,7 @@ export type ImageItem = {
   width?: number
   height?: number
 }
+export type GalleryPage = { items: ImageItem[]; next_cursor?: string | null; has_more: boolean }
 export type SortMode = 'newest' | 'oldest' | 'largest'
 export type UploadStatus = 'queued' | 'uploading' | 'done' | 'error'
 export type UploadItem = { id: string; file: File; progress: number; status: UploadStatus; error?: string; result?: ImageItem }

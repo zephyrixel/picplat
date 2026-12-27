@@ -5,8 +5,18 @@ use crate::{
 use aws_config::{BehaviorVersion, Region};
 use aws_sdk_s3::{primitives::ByteStream, Client as S3Client};
 use axum::http::StatusCode;
-use std::sync::Arc;
-use tracing::{error, info};
+use std::{collections::HashMap, sync::Arc};
+use tracing::{debug, error, info};
+
+#[derive(Clone, Debug)]
+pub struct DedupHit {
+    pub key: String,
+    pub size: i64,
+    pub content_type: String,
+    pub uploaded_at: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
 
 #[derive(Clone)]
 pub struct Storage {
@@ -85,6 +95,17 @@ impl Storage {
         content_type: &str,
         dimensions: Option<(u32, u32)>,
     ) -> ApiResult<()> {
+        self.put_with_metadata(key, bytes, content_type, dimensions, HashMap::new())
+            .await
+    }
+    pub async fn put_with_metadata(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        dimensions: Option<(u32, u32)>,
+        metadata: HashMap<String, String>,
+    ) -> ApiResult<()> {
         let client = self.require_client("S3 未配置，上传功能暂不可用")?;
         let bucket = self.bucket()?;
         let mut request = client
@@ -99,11 +120,126 @@ impl Storage {
                 .metadata("width", width.to_string())
                 .metadata("height", height.to_string());
         }
+        for (name, value) in metadata {
+            request = request.metadata(name, value);
+        }
         request.send().await.map_err(|e| {
             error!(error = %e, key, "S3 upload failed");
             api_error(StatusCode::BAD_GATEWAY, "对象存储上传失败，请检查 S3 配置")
         })?;
         Ok(())
+    }
+    pub async fn find_by_sha256(&self, digest: &str) -> ApiResult<Option<DedupHit>> {
+        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
+        let bucket = self.bucket()?;
+        let index_key = sha256_index_key(digest);
+        let response = match client
+            .head_object()
+            .bucket(bucket)
+            .key(&index_key)
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                debug!(error = %error, key = %index_key, "S3 SHA-256 index miss");
+                return Ok(None);
+            }
+        };
+        let metadata = response.metadata().cloned().unwrap_or_default();
+        let Some(key) = metadata_value(&metadata, "original-key") else {
+            return Ok(None);
+        };
+        if client
+            .head_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .is_err()
+        {
+            debug!(key, "S3 SHA-256 index points to a missing object");
+            return Ok(None);
+        }
+        let uploaded_at = metadata_value(&metadata, "uploaded-at")
+            .map(ToOwned::to_owned)
+            .or_else(|| response.last_modified().map(|value| value.to_string()))
+            .unwrap_or_default();
+        Ok(Some(DedupHit {
+            key: key.to_owned(),
+            size: metadata_value(&metadata, "size")
+                .and_then(|value| value.parse().ok())
+                .or_else(|| response.content_length())
+                .unwrap_or(0),
+            content_type: metadata_value(&metadata, "content-type")
+                .unwrap_or("application/octet-stream")
+                .to_owned(),
+            uploaded_at,
+            width: metadata_value(&metadata, "width").and_then(|value| value.parse().ok()),
+            height: metadata_value(&metadata, "height").and_then(|value| value.parse().ok()),
+        }))
+    }
+    pub async fn put_sha256_index(
+        &self,
+        digest: &str,
+        key: &str,
+        size: i64,
+        content_type: &str,
+        uploaded_at: &str,
+        dimensions: Option<(u32, u32)>,
+    ) -> ApiResult<()> {
+        let mut metadata = HashMap::from([
+            ("original-key".to_owned(), key.to_owned()),
+            ("sha256".to_owned(), digest.to_owned()),
+            ("size".to_owned(), size.to_string()),
+            ("content-type".to_owned(), content_type.to_owned()),
+            ("uploaded-at".to_owned(), uploaded_at.to_owned()),
+        ]);
+        if let Some((width, height)) = dimensions {
+            metadata.insert("width".to_owned(), width.to_string());
+            metadata.insert("height".to_owned(), height.to_string());
+        }
+        self.put_with_metadata(
+            &sha256_index_key(digest),
+            Vec::new(),
+            "application/x-picplat-index",
+            None,
+            metadata,
+        )
+        .await
+    }
+    pub async fn sha256_for_object(&self, key: &str) -> Option<String> {
+        let client = self.client.as_ref()?;
+        let bucket = self.config.bucket.as_deref()?;
+        let response = client
+            .head_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .ok()?;
+        response
+            .metadata()
+            .and_then(|metadata| metadata_value(metadata, "sha256"))
+            .map(ToOwned::to_owned)
+    }
+    pub async fn delete_sha256_index(&self, digest: &str) -> ApiResult<()> {
+        self.delete(&sha256_index_key(digest)).await
+    }
+    pub async fn readiness(&self) -> Result<(), String> {
+        let client = self.client.as_ref().ok_or_else(|| "S3 未配置".to_owned())?;
+        let bucket = self
+            .config
+            .bucket
+            .as_deref()
+            .ok_or_else(|| "S3_BUCKET 未配置".to_owned())?;
+        client
+            .head_bucket()
+            .bucket(bucket)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
     pub async fn delete(&self, key: &str) -> ApiResult<()> {
         let client = self.require_client("S3 未配置，删除功能暂不可用")?;
@@ -119,5 +255,26 @@ impl Storage {
                 api_error(StatusCode::BAD_GATEWAY, "对象删除失败")
             })?;
         Ok(())
+    }
+}
+
+pub fn sha256_index_key(digest: &str) -> String {
+    format!("_index/sha256/{digest}")
+}
+
+fn metadata_value<'a>(metadata: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    metadata
+        .get(name)
+        .or_else(|| metadata.get(&name.to_ascii_lowercase()))
+        .map(String::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sha256_index_key;
+
+    #[test]
+    fn sha256_indexes_use_a_private_namespace() {
+        assert_eq!(sha256_index_key("abc123"), "_index/sha256/abc123");
     }
 }

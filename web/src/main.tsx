@@ -19,11 +19,11 @@ function App() {
   const [sort, setSort] = useState<SortMode>('newest')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [previewKey, setPreviewKey] = useState<string | null>(null)
-  useEffect(() => { gallery.load() }, [gallery.load])
+  useEffect(() => { gallery.load(query, sort) }, [gallery.load, query, sort])
   const preview = gallery.items.find(item => item.key === previewKey) ?? null
   const copy = async (text: string, label = '链接') => { try { await navigator.clipboard.writeText(text); notify(`${label}已复制`) } catch { notify('复制失败，请手动复制', 'error') } }
   const remove = async (keys: string[]) => { try { await gallery.remove(keys); setSelected(new Set()); setPreviewKey(null) } catch { /* hook already showed error */ } }
-  return <><Layout dark={dark} onToggleTheme={toggleTheme}><Hero/><UploadPanel notify={notify} onUploaded={gallery.add}/><Gallery items={gallery.items} loading={gallery.loading} error={gallery.error} query={query} sort={sort} selected={selected} onQuery={setQuery} onSort={setSort} onRefresh={gallery.load} onSelect={(key, checked) => setSelected(current => { const next = new Set(current); checked ? next.add(key) : next.delete(key); return next })} onOpen={item => setPreviewKey(item.key)} onDeleteSelected={() => remove(Array.from(selected))} onCopyLink={url => copy(url)}/></Layout>{preview && <Lightbox item={preview} onClose={() => setPreviewKey(null)} onCopy={copy} onDelete={() => remove([preview.key])}/>}<ToastHost dark={dark}/></>
+  return <><Layout dark={dark} onToggleTheme={toggleTheme}><Hero/><UploadPanel notify={notify} onUploaded={gallery.add}/><Gallery items={gallery.items} loading={gallery.loading} loadingMore={gallery.loadingMore} hasMore={Boolean(gallery.nextCursor)} error={gallery.error} query={query} sort={sort} selected={selected} onQuery={setQuery} onSort={setSort} onRefresh={() => gallery.load(query, sort)} onLoadMore={() => gallery.loadMore(query, sort)} onSelect={(key, checked) => setSelected(current => { const next = new Set(current); checked ? next.add(key) : next.delete(key); return next })} onOpen={item => setPreviewKey(item.key)} onDeleteSelected={() => remove(Array.from(selected))} onCopyLink={url => copy(url)}/></Layout>{preview && <Lightbox item={preview} onClose={() => setPreviewKey(null)} onCopy={copy} onDelete={() => remove([preview.key])}/>}<ToastHost dark={dark}/></>
 }
 
 createRoot(document.getElementById('root')!).render(<App />)

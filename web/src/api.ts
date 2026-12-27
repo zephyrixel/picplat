@@ -1,4 +1,4 @@
-import type { ImageItem } from './types'
+import type { GalleryPage, ImageItem, SortMode } from './types'
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
@@ -25,5 +25,10 @@ export function uploadFile(file: File, onProgress: (progress: number) => void): 
   })
 }
 
-export const listImages = () => api<{ items: ImageItem[] }>('/api/images')
+export function listImages({ query = '', sort = 'newest' as SortMode, cursor, limit = 40 }: { query?: string; sort?: SortMode; cursor?: string; limit?: number } = {}): Promise<GalleryPage> {
+  const params = new URLSearchParams({ sort, limit: String(limit) })
+  if (query) params.set('q', query)
+  if (cursor) params.set('cursor', cursor)
+  return api<GalleryPage>(`/api/images?${params}`)
+}
 export const deleteImages = (keys: string[]) => api('/api/images', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys }) })
