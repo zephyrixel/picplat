@@ -1,0 +1,91 @@
+import { readFile } from 'node:fs/promises'
+import { expect, image, test } from './fixtures'
+
+test('multipart retry after reload sends only the missing part', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('Your gallery is empty')).toBeVisible()
+  // Pad a small PNG past the default 8 MiB threshold without a large checked-in fixture.
+  const buffer = Buffer.concat([await readFile(image), Buffer.alloc(8 * 1024 * 1024)])
+  const parts: string[] = []
+  page.on('request', (request) => {
+    const part = new URL(request.url()).pathname.match(/\/parts\/(\d+)$/)
+    if (part) parts.push(part[1])
+  })
+  await page.route('**/api/upload/multipart/*/parts/2', (route) => route.abort(), { times: 1 })
+  await page.locator('input[type=file]').setInputFiles({ name: 'large.png', mimeType: 'image/png', buffer })
+  await page.getByRole('button', { name: 'Start upload' }).click()
+  await expect(page.locator('.queue')).toContainText('Cannot connect to the server')
+  expect(parts).toEqual(['1', '2'])
+  await page.reload()
+  // A transient failure looking up the session must not discard the first part.
+  await page.route('**/api/upload/multipart/*', (route) => route.abort(), { times: 1 })
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByText('Failed to upload large.png')).toBeVisible()
+  const completed = page.waitForResponse('**/api/upload/multipart/*/complete')
+  await page.getByRole('button', { name: 'Retry' }).click()
+  expect((await completed).status()).toBe(200)
+  expect(parts).toEqual(['1', '2', '2'])
+  await expect(page.getByRole('article')).toContainText('large.png')
+  expect(await page.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith('picplat-multipart:')))).toBe(
+    false,
+  )
+})
+
+test('invalid image is rejected and a valid queued file still uploads', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('Your gallery is empty')).toBeVisible()
+  await page.locator('input[type=file]').setInputFiles([
+    { name: 'skip.txt', mimeType: 'text/plain', buffer: Buffer.alloc(10) },
+    { name: 'broken.png', mimeType: 'image/png', buffer: Buffer.alloc(10) },
+    { name: 'valid.png', mimeType: 'image/png', buffer: await readFile(image) },
+  ])
+  await page.getByRole('button', { name: 'Start upload' }).click()
+  await expect(page.getByText('Skipped non-image files')).toBeVisible()
+  await expect(page.locator('.queue')).not.toContainText('skip.txt')
+  await expect(page.locator('.queue')).toContainText('Please choose a valid image file.')
+  await expect(page.getByRole('article')).toContainText('valid.png')
+  await page.getByLabel('Language').selectOption('zh')
+  await expect(page.locator('.queue')).toContainText('请选择有效的图片文件')
+  await page.getByRole('button', { name: '清空' }).click()
+  await page.reload()
+  await expect(page.getByRole('article')).toHaveCount(1)
+  await expect(page.locator('.queue')).toHaveCount(0)
+})
+
+test('paste, cancel, retry and duplicate upload keep one gallery entry', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('Your gallery is empty')).toBeVisible()
+  await page.evaluate(async () => {
+    const png = await (await fetch('/icon-192.png')).blob()
+    const data = new DataTransfer()
+    data.items.add(new File([png], 'pasted.png', { type: png.type }))
+    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data }))
+  })
+  await expect(page.getByText('Added 1 image from the clipboard')).toBeVisible()
+  let unblock!: () => void
+  const pause = new Promise<void>((resolve) => {
+    unblock = resolve
+  })
+  await page.route(
+    '**/api/upload',
+    async (route) => {
+      await pause
+      await route.abort()
+    },
+    { times: 1 },
+  )
+  const started = page.waitForRequest('**/api/upload')
+  await page.getByRole('button', { name: 'Start upload' }).click()
+  await started
+  await page.getByLabel('Cancel upload').click()
+  unblock()
+  await expect(page.locator('.queue')).toContainText('Cancelled')
+  await page.getByLabel('Retry').click()
+  await expect(page.getByRole('article')).toContainText('pasted.png')
+  await page.locator('input[type=file]').setInputFiles(image)
+  await page.getByRole('button', { name: 'Start upload' }).click()
+  await expect(page.getByText('Uploaded icon-192.png')).toBeVisible()
+  await expect(page.getByRole('article')).toHaveCount(1)
+  await page.reload()
+  await expect(page.getByRole('article')).toHaveCount(1)
+})

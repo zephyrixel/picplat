@@ -6,21 +6,29 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "e2e": "bun run build && cargo build --locked && playwright test"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.15.4",
     "@vitejs/plugin-react": "latest",
+    "i18next": "^27.2.17",
     "lucide-react": "latest",
     "react": "latest",
     "react-dom": "latest",
     "react-dropzone": "^20.2.3",
+    "react-i18next": "^18.0.5",
     "sonner": "^2.0.8",
     "typescript": "latest",
     "vite": "latest"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0"
+    "@types/react-dom": "^19.3.0",
+    "get-port": "^7.2.0",
+    "s3-test-server": "^2.2.0",
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

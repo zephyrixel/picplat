@@ -1,9 +1,28 @@
+import type { ParseKeys } from 'i18next'
 import { Clipboard, Copy, FileImage } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import type { ImageItem } from '../types'
 import { shareLink } from '../utils'
-export function CopyMenu({ item, onCopy }: { item: ImageItem; onCopy: (text: string, label: string) => void }) {
+
+export function CopyMenu({ item, onCopy }: { item: ImageItem; onCopy: (text: string, label: ParseKeys) => void }) {
+  const { t } = useTranslation()
   const url = shareLink(item)
-  const variantUrl = shareLink(item, true)
-  return <div className="share-grid"><ShareButton label="直链" icon={<Copy size={15}/>} onClick={() => onCopy(url, '直链')}/><ShareButton label="WebP 变体" icon={<FileImage size={15}/>} onClick={() => onCopy(variantUrl, 'WebP 变体')}/><ShareButton label="Markdown" icon={<Clipboard size={15}/>} onClick={() => onCopy(`![${item.key}](${url})`, 'Markdown')}/><ShareButton label="HTML" icon={<FileImage size={15}/>} onClick={() => onCopy(`<img src="${url}" alt="${item.key}" />`, 'HTML')}/><ShareButton label="BBCode" icon={<Clipboard size={15}/>} onClick={() => onCopy(`[img]${url}[/img]`, 'BBCode')}/></div>
+  const formats = [
+    { label: 'share.direct', icon: Copy, text: url },
+    { label: 'share.variant', icon: FileImage, text: shareLink(item, true) },
+    { label: 'share.markdown', icon: Clipboard, text: `![${item.key}](${url})` },
+    { label: 'share.html', icon: FileImage, text: `<img src="${url}" alt="${item.key}" />` },
+    { label: 'share.bbcode', icon: Clipboard, text: `[img]${url}[/img]` },
+  ] as const
+  return (
+    <div className="share-grid">
+      {formats.map(({ label, icon: Icon, text }) => (
+        <button key={label} className="share-btn" onClick={() => onCopy(text, label)}>
+          <Icon size={15} />
+          <span>{t(label)}</span>
+          <Copy size={12} className="share-copy" />
+        </button>
+      ))}
+    </div>
+  )
 }
-function ShareButton({ label, icon, onClick }: { label: string; icon: React.ReactNode; onClick: () => void }) { return <button className="share-btn" onClick={onClick}>{icon}<span>{label}</span><Copy size={12} className="share-copy"/></button> }

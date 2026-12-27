@@ -2,9 +2,9 @@
 .brand { display:flex; gap:10px; align-items:center; font-size:19px; font-weight:800; letter-spacing:-.5px }
 .brand em { font-size:10px; color:var(--muted); font-style:normal; font-weight:500; padding:3px 7px; border:1px solid var(--line); border-radius:5px }
 .brand-mark { display:grid; place-items:center; width:28px; height:28px; border-radius:8px; color:#fff; background:linear-gradient(135deg,#9b8aff,#6f60ec); box-shadow:0 5px 20px #6f60ec55 }
-.top-actions { display:flex; gap:8px }
-.auth-area { display:flex; align-items:center; gap:2px; position:relative }
-.auth-button { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--muted); padding:8px 10px; font-size:11px }
+.top-actions { display:flex; gap:8px; position:relative; align-items:center }
+.auth-area { display:flex; align-items:center; gap:2px }
+.auth-button { display:inline-flex; max-width:180px; overflow:hidden; align-items:center; gap:6px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--muted); padding:8px 10px; font-size:11px }
 .auth-button:hover { color:var(--text); border-color:var(--primary) }
 .auth-quota { color:var(--primary); font:10px 'DM Mono',monospace }
 .auth-popover { position:absolute; z-index:30; top:43px; right:0; width:260px; padding:16px; background:var(--surface); border:1px solid var(--line); border-radius:12px; box-shadow:0 20px 50px #0006 }
@@ -37,3 +37,7 @@
 .orb-b { width:55px; height:55px; background:#56dbab33; right:0; bottom:5px; border:1px solid #52d6a444 }
 footer { max-width:1180px; margin:auto; display:flex; justify-content:space-between; padding:28px; color:var(--muted); font:10px 'DM Mono',monospace; border-top:1px solid var(--line) }
 footer span:last-child { display:flex; align-items:center; gap:5px }
+.language-picker { display:flex; align-items:center; gap:4px; padding:0 7px; height:34px; border:1px solid var(--line); border-radius:8px; color:var(--muted); background:var(--surface) }
+.language-picker select { background:var(--surface); color:var(--text); border:0; font-size:12px; cursor:pointer }
+.auth-button .username { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+[data-theme='light'] .notice { color:#7d4a08 }

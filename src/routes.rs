@@ -184,7 +184,7 @@ pub async fn auth_login(
     Json(body): Json<LoginRequest>,
 ) -> ApiResult<Response> {
     let Some(auth) = state.auth.as_ref() else {
-        return Ok(Json(json!({"authenticated": false})).into_response());
+        return Ok(Json(json!({"authenticated": false, "auth_enabled": false})).into_response());
     };
     let key = format!("{}:{}", rate_key(&headers), body.username.trim());
     if !auth.allow_rate("login", &key) {
@@ -194,7 +194,7 @@ pub async fn auth_login(
         ));
     }
     let (user, session, csrf) = auth.login(body.username.trim(), &body.password)?;
-    let mut response = Json(json!({"authenticated": true, "username": user.username, "quota_bytes": user.quota_bytes, "quota_files": user.quota_files, "used_bytes": user.used_bytes, "used_files": user.used_files})).into_response();
+    let mut response = Json(json!({"authenticated": true, "auth_enabled": true, "username": user.username, "quota_bytes": user.quota_bytes, "quota_files": user.quota_files, "used_bytes": user.used_bytes, "used_files": user.used_files})).into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
         HeaderValue::from_str(&auth.session_cookie(&session)).unwrap(),
@@ -208,7 +208,7 @@ pub async fn auth_login(
 
 pub async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     let Some(auth) = state.auth.as_ref() else {
-        return Ok(Json(json!({"authenticated": false})).into_response());
+        return Ok(Json(json!({"authenticated": false, "auth_enabled": false})).into_response());
     };
     if let Some(identity) = auth.identity_from_headers(&headers)? {
         if !auth.csrf_valid(&identity, &headers) {
@@ -217,7 +217,7 @@ pub async fn auth_logout(State(state): State<AppState>, headers: HeaderMap) -> A
         auth.audit(Some(identity.user.id), "logout", json!({}));
     }
     auth.logout(&headers);
-    let mut response = Json(json!({"authenticated": false})).into_response();
+    let mut response = Json(json!({"authenticated": false, "auth_enabled": true})).into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
         HeaderValue::from_str(&auth.clear_session_cookie()).unwrap(),

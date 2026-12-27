@@ -203,13 +203,7 @@ async fn request_context(
     let span = tracing::info_span!("http_request", request_id = %request_id, method = %method, path = %path);
     let mut response = next.run(request).instrument(span).await;
     let status = response.status();
-    if path == "/api/stats"
-        || (state.config.links.signing.is_some()
-            && matches!(
-                path.as_str(),
-                "/api/images" | "/api/upload" | "/api/images/sign"
-            ))
-    {
+    if path.starts_with("/api/") {
         no_store(&mut response);
     }
     let metrics_path = if path.starts_with("/i/") {

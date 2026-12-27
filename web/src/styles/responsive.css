@@ -1,1 +1,11 @@
 @media (max-width:700px) { .content { padding:42px 16px 30px }.topbar { padding:0 16px }.hero { margin-bottom:32px }.hero-art { display:none }.section-head { align-items:stretch; flex-direction:column }.library-tools { flex-wrap:wrap }.search { flex:1 }.search input { width:100% }.gallery { columns:2 150px }.library-manager { grid-template-columns:1fr }.dropzone { padding:38px 15px }.queue { padding:14px }.share-grid { grid-template-columns:repeat(2,1fr) } footer { padding:22px 16px; gap:15px; flex-direction:column } }
+@media (max-width:700px) {
+  .brand em { display:none }
+  .topbar { flex-wrap:wrap; height:auto; min-height:72px; gap:12px; padding-block:12px }
+  .top-actions { margin-left:auto; gap:4px; flex-wrap:wrap; justify-content:flex-end }
+  .auth-button { max-width:115px }
+  .auth-popover { top:calc(100% + 8px) }
+  .queue-head { flex-wrap:wrap; gap:8px }
+  .search, .search input { min-width:0 }
+  .modal-head strong, .file-meta { overflow-wrap:anywhere }
+}

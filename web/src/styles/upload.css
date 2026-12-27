@@ -24,3 +24,4 @@
 .success { color:var(--green) }
 .spin { animation:spin 1s linear infinite }
 @keyframes spin { to { transform:rotate(360deg) } }
+button:disabled { cursor:not-allowed; opacity:.55 }

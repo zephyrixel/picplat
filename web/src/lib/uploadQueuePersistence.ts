@@ -10,7 +10,7 @@ type StoredUpload = {
   type: string
   lastModified: number
   file: Blob
-  error?: string
+  errorCode?: UploadItem['errorCode']
 }
 
 let database: Promise<IDBDatabase> | undefined
@@ -31,12 +31,15 @@ function openDatabase(): Promise<IDBDatabase> {
     }
     const request = window.indexedDB.open(DATABASE_NAME, DATABASE_VERSION)
     request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME, { keyPath: 'id' })
+      if (!request.result.objectStoreNames.contains(STORE_NAME))
+        request.result.createObjectStore(STORE_NAME, { keyPath: 'id' })
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'))
   })
-  database.catch(() => { database = undefined })
+  database.catch(() => {
+    database = undefined
+  })
   return database
 }
 
@@ -50,13 +53,15 @@ function transactionRequest<T>(request: IDBRequest<T>): Promise<T> {
 export async function loadFailedUploads(): Promise<UploadItem[]> {
   try {
     const db = await openDatabase()
-    const values = await transactionRequest<StoredUpload[]>(db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).getAll())
-    return values.map(value => ({
+    const values = await transactionRequest<StoredUpload[]>(
+      db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).getAll(),
+    )
+    return values.map((value) => ({
       id: value.id,
       file: new File([value.file], value.name, { type: value.type, lastModified: value.lastModified }),
       progress: 0,
       status: 'error' as const,
-      error: value.error ?? '上次上传失败，可重试',
+      errorCode: value.errorCode,
     }))
   } catch {
     return []
@@ -73,7 +78,7 @@ export function saveFailedUpload(item: UploadItem): Promise<void> {
         type: item.file.type,
         lastModified: item.file.lastModified,
         file: item.file,
-        error: item.error,
+        errorCode: item.errorCode,
       }
       await transactionRequest(db.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).put(value))
     } catch {
