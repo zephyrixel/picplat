@@ -1,0 +1,26 @@
+.upload-card { background:var(--surface); border:1px solid var(--line); border-radius:18px; overflow:hidden; box-shadow:0 18px 60px #00000018 }
+.dropzone { padding:47px 20px 41px; text-align:center; border:1px dashed #8d7aff44; margin:9px; border-radius:13px; transition:.25s }
+.dropzone.dragging { background:#8d7aff12; border-color:var(--primary); transform:scale(.995) }
+.upload-icon { margin:auto; width:54px; height:54px; border-radius:16px; display:grid; place-items:center; color:var(--primary); background:#8d7aff18 }
+.dropzone h2 { margin:16px 0 8px; font-size:18px }
+.dropzone p { color:var(--muted); margin:0; font-size:13px }
+.dropzone small { color:var(--muted); opacity:.7; display:block; margin-top:13px; font-size:11px }
+.text-btn { border:0; background:none; color:var(--primary); padding:0; font-weight:600 }
+.queue { border-top:1px solid var(--line); padding:15px 23px 20px }
+.queue-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; font-size:13px }
+.queue-head strong span { color:var(--primary); margin-left:4px }
+.queue-head>div { display:flex; gap:6px }
+.small-btn,.ghost-btn,.secondary-btn,.danger-btn { display:inline-flex; align-items:center; gap:7px; border-radius:7px; border:1px solid var(--line); padding:8px 11px; font-size:11px; background:var(--surface2) }
+.small-btn { background:var(--primary); color:white; border-color:transparent }
+.ghost-btn { color:var(--muted); background:transparent }
+.queue-row { display:flex; align-items:center; gap:11px; padding:10px 0; border-top:1px solid var(--line) }
+.file-icon { color:var(--primary) }
+.file-main { flex:1; min-width:0 }
+.file-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px }
+.file-meta { color:var(--muted); font-size:10px; margin-top:3px }
+.error-text { color:var(--danger) }
+.progress { height:3px; border-radius:3px; overflow:hidden; background:var(--surface2); margin-top:6px }
+.progress i { display:block; height:100%; background:var(--primary); transition:width .2s }
+.success { color:var(--green) }
+.spin { animation:spin 1s linear infinite }
+@keyframes spin { to { transform:rotate(360deg) } }

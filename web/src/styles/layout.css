@@ -1,0 +1,18 @@
+.topbar { height:72px; display:flex; align-items:center; justify-content:space-between; max-width:1180px; margin:auto; padding:0 28px; border-bottom:1px solid var(--line) }
+.brand { display:flex; gap:10px; align-items:center; font-size:19px; font-weight:800; letter-spacing:-.5px }
+.brand em { font-size:10px; color:var(--muted); font-style:normal; font-weight:500; padding:3px 7px; border:1px solid var(--line); border-radius:5px }
+.brand-mark { display:grid; place-items:center; width:28px; height:28px; border-radius:8px; color:#fff; background:linear-gradient(135deg,#9b8aff,#6f60ec); box-shadow:0 5px 20px #6f60ec55 }
+.top-actions { display:flex; gap:8px }
+.content { max-width:1180px; margin:auto; padding:70px 28px 40px }
+.hero { display:flex; justify-content:space-between; align-items:center; margin-bottom:48px }
+.eyebrow { color:var(--primary); font:500 10px 'DM Mono', monospace; letter-spacing:1.7px; margin:0 0 16px }
+.hero h1 { font-size:clamp(38px,5vw,62px); line-height:1.1; margin:0; letter-spacing:-3px }
+.hero h1 span { color:var(--primary) }
+.subtitle { color:var(--muted); margin:19px 0 0; font-size:15px }
+.hero-art { position:relative; width:180px; height:145px; display:grid; place-items:center; color:var(--primary); margin-right:70px }
+.hero-art svg { z-index:2; filter:drop-shadow(0 0 15px #8877ff99) }
+.orb { position:absolute; border-radius:50%; filter:blur(1px) }
+.orb-a { width:125px; height:125px; background:linear-gradient(135deg,#8d7aff55,#4639b922); border:1px solid #9d90ff44 }
+.orb-b { width:55px; height:55px; background:#56dbab33; right:0; bottom:5px; border:1px solid #52d6a444 }
+footer { max-width:1180px; margin:auto; display:flex; justify-content:space-between; padding:28px; color:var(--muted); font:10px 'DM Mono',monospace; border-top:1px solid var(--line) }
+footer span:last-child { display:flex; align-items:center; gap:5px }

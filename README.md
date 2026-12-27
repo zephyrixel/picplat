@@ -1,0 +1,71 @@
+# Picplat
+
+Picplat 是一个由 Rust 单二进制托管的现代中文图床。前端采用 React + TypeScript + Vite，后端采用 Axum + Tokio，图片对象使用 AWS S3 协议存储，兼容 AWS S3、MinIO、Cloudflare R2 等服务。
+
+## 架构说明
+
+- `web/src` 是 React 前端。API 调用集中在 `api.ts`，纯函数在 `utils.ts`，上传、图库、主题状态位于 `hooks/`，布局、图库卡片、上传队列、复制菜单和 Lightbox 位于 `components/`。
+- `src/config.rs` 读取并校验环境配置。
+- `src/storage.rs` 封装 AWS SDK S3 客户端、上传和公开链接规则。
+- `src/routes.rs` 提供健康检查、上传、图库列表、删除和 `/i/{key}` 稳定直链。
+- 图库列表直接使用 S3 `ListObjectsV2`，优点是无额外数据库，部署简单。代价是超大桶需要分页和索引服务，当前接口单次读取最多 1000 项。
+- Rust 后端托管 `web/dist`，部署时只需要一个 Rust 二进制和构建产物目录。
+
+## 本地开发
+
+需要 Bun 和 Rust 工具链。
+
+```bash
+cp .env.example .env
+bun install
+bun run dev
+cargo run
+```
+
+开发前端默认运行在 `http://localhost:5173`，Vite 会代理 `/api` 与 `/i` 到 `http://localhost:3000`。没有配置 S3 时，后端仍会启动，`GET /api/health` 返回 `storage_configured: false`，图库和上传接口会返回清晰的 503 JSON 错误。
+
+## 构建与运行
+
+```bash
+bun install
+bun run build
+cargo build --release
+./target/release/picplat
+```
+
+浏览器访问 `http://localhost:3000`。健康检查为 `GET /api/health`。
+
+## S3 配置步骤
+
+1. 创建一个 S3 兼容存储桶。
+2. 为运行服务的身份授予对象列表、写入和删除权限。
+3. 设置 `.env` 中的 `S3_BUCKET`、`S3_REGION`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`。
+4. 使用 MinIO、R2 或其他兼容服务时设置 `S3_ENDPOINT`，并按需设置 `S3_PUBLIC_BASE_URL`。
+5. 若希望稳定链接使用独立域名，设置 `PUBLIC_BASE_URL`。它会生成 `${PUBLIC_BASE_URL}/i/{key}`。
+6. 设置 `MAX_UPLOAD_BYTES`、`ALLOW_NON_IMAGE`、`ALLOW_ANONYMOUS_UPLOAD`。关闭匿名上传后，通过 `X-Upload-Token` 请求头传入 `UPLOAD_TOKEN`。
+
+示例变量只在 `.env.example` 中提供变量名和空值，项目源码、测试、日志和文档不包含任何凭据。
+
+## Docker
+
+```bash
+docker compose up --build
+```
+
+`docker-compose.yml` 默认只暴露应用端口，S3 变量仍从宿主机环境或 compose 的 `environment` 注入。不要把密钥写进镜像、仓库或 compose 文件。
+
+## 功能
+
+拖拽、点击选择、剪贴板粘贴、多文件队列上传，进度、失败重试、图片类型校验和大小限制。图库支持搜索、排序、瀑布流、详情预览、删除和批量删除。详情页支持直链、Markdown、HTML `img`、BBCode 复制，并提供深色/浅色模式、响应式布局、键盘可达按钮和 toast 反馈。
+
+## 验证
+
+```bash
+bun install
+bun run build
+cargo fmt -- --check
+cargo check
+cargo test
+```
+
+当前取舍是图库列表直接读取 S3，未引入数据库索引。大规模对象桶、用户系统、图像缩略图和 CDN 缓存刷新需要后续按部署规模补充。

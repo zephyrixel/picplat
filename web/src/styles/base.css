@@ -1,0 +1,11 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+:root { font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif; color: #e9edff; background: #080b16; font-synthesis: none; --bg:#080b16; --surface:#111629; --surface2:#171d35; --line:rgba(175,190,255,.13); --muted:#8e97b5; --text:#e9edff; --primary:#8d7aff; --primary2:#6f62ef; --green:#52d6a4; --danger:#ff6e85; }
+:root[data-theme='light'] { --bg:#f5f7ff; --surface:#fff; --surface2:#eef1ff; --line:rgba(42,52,103,.12); --muted:#69728f; --text:#1c2340; --primary:#6e5cf6; --primary2:#5846e7; box-shadow:none; }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--text); min-width:320px }
+button, input, select { font:inherit }
+button { cursor:pointer; color:inherit }
+.app-shell { min-height:100vh; background: radial-gradient(ellipse at 75% -10%, rgba(100,83,255,.15), transparent 42%), var(--bg); }
+.icon-btn { border:0; background:transparent; display:grid; place-items:center; border-radius:8px; width:34px; height:34px; color:var(--muted); transition:.2s }
+.icon-btn:hover { color:var(--text); background:var(--surface2) }
+.icon-btn.bordered { border:1px solid var(--line) }
