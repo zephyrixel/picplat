@@ -14,6 +14,17 @@ pub struct DiscoveredMedia {
     pub height: Option<u32>,
 }
 
+#[derive(Clone, Debug)]
+pub struct MultipartSession {
+    pub upload_id: String,
+    pub key: String,
+    pub owner_id: Option<i64>,
+    pub filename: String,
+    pub content_type: String,
+    pub size: i64,
+    pub sha256: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct CatalogMedia {
     pub key: String,
@@ -27,6 +38,7 @@ pub struct CatalogMedia {
     pub album: Option<String>,
     pub folder: Option<String>,
     pub tags: Vec<String>,
+    pub moderation_status: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -97,7 +109,8 @@ impl CatalogStore {
                 width INTEGER,
                 height INTEGER,
                 album_id INTEGER REFERENCES albums(id) ON DELETE SET NULL,
-                folder TEXT NOT NULL DEFAULT ''
+                folder TEXT NOT NULL DEFAULT '',
+                moderation_status TEXT NOT NULL DEFAULT 'approved'
              );
              CREATE INDEX IF NOT EXISTS media_owner_uploaded_idx
                 ON media(owner_id, uploaded_at, key);
@@ -116,8 +129,22 @@ impl CatalogStore {
                 album,
                 tags,
                 folder
+             );
+             CREATE TABLE IF NOT EXISTS multipart_sessions (
+                upload_id TEXT PRIMARY KEY,
+                key TEXT NOT NULL,
+                owner_id INTEGER,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                sha256 TEXT,
+                created_at TEXT NOT NULL
              );",
         )?;
+        let _ = connection.execute(
+            "ALTER TABLE media ADD COLUMN moderation_status TEXT NOT NULL DEFAULT 'approved'",
+            [],
+        );
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -193,6 +220,76 @@ impl CatalogStore {
         Ok(())
     }
 
+    pub fn set_moderation_status(&self, key: &str, status: &str) -> anyhow::Result<bool> {
+        if !matches!(status, "approved" | "rejected" | "pending") {
+            anyhow::bail!("无效的审核状态");
+        }
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
+        let changed = connection.execute(
+            "UPDATE media SET moderation_status=?1 WHERE key=?2",
+            params![status, key],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn create_multipart_session(&self, session: &MultipartSession) -> anyhow::Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
+        connection.execute(
+            "INSERT OR REPLACE INTO multipart_sessions(upload_id,key,owner_id,filename,content_type,size,sha256,created_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,datetime('now'))",
+            params![session.upload_id, session.key, session.owner_id, session.filename, session.content_type, session.size, session.sha256],
+        )?;
+        Ok(())
+    }
+
+    pub fn multipart_session(&self, upload_id: &str) -> anyhow::Result<Option<MultipartSession>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
+        connection.query_row(
+            "SELECT upload_id,key,owner_id,filename,content_type,size,sha256 FROM multipart_sessions WHERE upload_id=?1",
+            params![upload_id],
+            |row| Ok(MultipartSession {
+                upload_id: row.get(0)?, key: row.get(1)?, owner_id: row.get(2)?, filename: row.get(3)?,
+                content_type: row.get(4)?, size: row.get(5)?, sha256: row.get(6)?,
+            }),
+        ).optional().map_err(Into::into)
+    }
+
+    pub fn delete_multipart_session(&self, upload_id: &str) -> anyhow::Result<()> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
+        connection.execute(
+            "DELETE FROM multipart_sessions WHERE upload_id=?1",
+            params![upload_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn moderation_status(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
+        connection
+            .query_row(
+                "SELECT moderation_status FROM media WHERE key=?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn list_media(
         &self,
         owner_id: Option<i64>,
@@ -206,10 +303,11 @@ impl CatalogStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
         let sql = "SELECT m.key,m.filename,m.uploaded_at,m.size,m.content_type,m.width,m.height,
-                    m.album_id,a.name,m.folder,GROUP_CONCAT(t.name,char(31))
+                    m.album_id,a.name,m.folder,GROUP_CONCAT(t.name,char(31)),m.moderation_status
              FROM media m LEFT JOIN albums a ON a.id=m.album_id
              LEFT JOIN media_tags mt ON mt.media_key=m.key LEFT JOIN tags t ON t.id=mt.tag_id
              WHERE (?1 IS NULL OR m.owner_id=?1)
+               AND (m.moderation_status='approved' OR ?1 IS NOT NULL)
                AND (?2 IS NULL OR m.album_id=?2)
                AND (?3 IS NULL OR m.folder=?3)
                AND (?4 IS NULL OR EXISTS (SELECT 1 FROM media_tags mt2 JOIN tags t2 ON t2.id=mt2.tag_id WHERE mt2.media_key=m.key AND t2.name=?4))
@@ -242,6 +340,9 @@ impl CatalogStore {
                     album: row.get(8)?,
                     folder: (!folder.is_empty()).then_some(folder),
                     tags,
+                    moderation_status: row
+                        .get::<_, Option<String>>(11)?
+                        .unwrap_or_else(|| "approved".into()),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

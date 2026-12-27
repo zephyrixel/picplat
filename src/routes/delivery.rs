@@ -164,6 +164,7 @@ pub async fn direct_link(
     Query(query): Query<VariantQuery>,
 ) -> ApiResult<Response> {
     check_key(&key, None)?;
+    ensure_visible(&state, &key)?;
     if state.config.links.protected() && query.thumbnail.as_deref() == Some("1") {
         return state.storage.deliver(&thumbnail_key(&key)).await;
     }
@@ -177,6 +178,7 @@ pub async fn image_variant(
     Query(query): Query<VariantQuery>,
 ) -> ApiResult<Response> {
     check_key(&key, None)?;
+    ensure_visible(&state, &key)?;
     deliver_image(&state, method, key, query.to_spec(true)?).await
 }
 
@@ -188,6 +190,40 @@ async fn deliver_image(
 ) -> ApiResult<Response> {
     let response = if let Some(spec) = spec {
         deliver_variant(&state.storage, &key, spec).await?
+    } else if crate::transcode::watermark_enabled(&state.config, false) {
+        let source = state.storage.get_object(&key).await?;
+        let config = state.config.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            let image = image::load_from_memory(&source)
+                .map_err(|_| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "原图不是有效图片"))?;
+            let image = crate::transcode::apply_watermark(image, &config)
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+            let mut output = std::io::Cursor::new(Vec::new());
+            image
+                .write_to(&mut output, image::ImageFormat::WebP)
+                .map_err(|error| {
+                    api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("生成水印图片失败: {error}"),
+                    )
+                })?;
+            Ok::<_, (StatusCode, axum::Json<Value>)>(output.into_inner())
+        })
+        .await
+        .map_err(|error| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("生成水印图片失败: {error}"),
+            )
+        })??;
+        (
+            [
+                (header::CONTENT_TYPE, "image/webp"),
+                (header::CACHE_CONTROL, "public, max-age=300"),
+            ],
+            Bytes::from(bytes),
+        )
+            .into_response()
     } else {
         state.storage.deliver(&key).await?
     };
@@ -195,6 +231,22 @@ async fn deliver_image(
         stats.record(key, spec.is_some());
     }
     Ok(response)
+}
+
+fn ensure_visible(state: &AppState, key: &str) -> ApiResult<()> {
+    match state.catalog.moderation_status(key) {
+        Ok(Some(status)) if status != "approved" => {
+            Err(api_error(StatusCode::NOT_FOUND, "图片正在审核或已被拒绝"))
+        }
+        Ok(_) => Ok(()),
+        Err(error) => {
+            tracing::warn!(%error, key, "读取审核状态失败");
+            Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "图片审核状态暂不可用",
+            ))
+        }
+    }
 }
 
 async fn deliver_variant(storage: &Storage, key: &str, spec: VariantSpec) -> ApiResult<Response> {
@@ -211,15 +263,18 @@ async fn deliver_variant(storage: &Storage, key: &str, spec: VariantSpec) -> Api
     }
 
     let source = storage.get_object(key).await?;
-    let encoded = tokio::task::spawn_blocking(move || super::encode_variant(&source, spec))
-        .await
-        .map_err(|error| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("生成图片变体失败: {error}"),
-            )
-        })?
-        .map_err(|error| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, error))?;
+    let config = storage.config.clone();
+    let encoded = tokio::task::spawn_blocking(move || {
+        super::encode_variant_with_watermark(&source, spec, &config)
+    })
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("生成图片变体失败: {error}"),
+        )
+    })?
+    .map_err(|error| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, error))?;
     let bytes = Bytes::from(encoded);
     let kind = spec.format.content_type();
     storage.put(&cache_key, bytes.clone(), kind, None).await?;

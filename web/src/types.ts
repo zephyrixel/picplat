@@ -15,6 +15,8 @@ export type ImageItem = {
   album?: string
   folder?: string
   tags?: string[]
+  moderation_status?: 'approved' | 'rejected' | 'pending'
+  transcode_status?: { job_id: number; status: 'pending' | 'running' | 'succeeded' | 'failed'; attempts: number; last_error?: string }
 }
 export type GalleryPage = { items: ImageItem[]; next_cursor?: string | null; has_more: boolean }
 export type SortMode = 'newest' | 'oldest' | 'largest'

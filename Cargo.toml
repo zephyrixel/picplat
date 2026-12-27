@@ -19,6 +19,8 @@ hmac = "0.12"
 http = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 image-webp = "0.2.5"
+imageproc = "0.25"
+ab_glyph = "0.2"
 mime_guess = "2"
 percent-encoding = "2"
 prometheus = "0.13"

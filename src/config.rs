@@ -34,6 +34,20 @@ pub struct AppConfig {
     pub rate_limit_upload: u32,
     pub rate_limit_api: u32,
     pub rate_limit_login: u32,
+    pub multipart_threshold_bytes: u64,
+    pub multipart_chunk_bytes: usize,
+    pub transcode_queue_db_path: String,
+    pub transcode_max_retries: u32,
+    pub moderation_webhook_url: Option<String>,
+    pub moderation_sync: bool,
+    pub moderation_timeout_seconds: u64,
+    pub watermark_scope: String,
+    pub watermark_text: Option<String>,
+    pub watermark_image_path: Option<String>,
+    pub watermark_position: String,
+    pub watermark_opacity: f32,
+    pub watermark_font_size: u32,
+    pub watermark_font_path: Option<String>,
 }
 impl AppConfig {
     pub fn from_env() -> anyhow::Result<Self> {
@@ -122,6 +136,45 @@ impl AppConfig {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(10),
+            multipart_threshold_bytes: env::var("MULTIPART_THRESHOLD_BYTES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8 * 1024 * 1024),
+            multipart_chunk_bytes: env::var("MULTIPART_CHUNK_BYTES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|value| (5 * 1024 * 1024..=100 * 1024 * 1024).contains(value))
+                .unwrap_or(8 * 1024 * 1024),
+            transcode_queue_db_path: env_or(
+                "TRANSCODE_QUEUE_DB_PATH",
+                "./data/picplat-transcode.sqlite",
+            ),
+            transcode_max_retries: env::var("TRANSCODE_MAX_RETRIES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3),
+            moderation_webhook_url: non_empty("MODERATION_WEBHOOK_URL"),
+            moderation_sync: bool_env("MODERATION_SYNC", false),
+            moderation_timeout_seconds: env::var("MODERATION_TIMEOUT_SECONDS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10)
+                .clamp(1, 60),
+            watermark_scope: env_or("WATERMARK_SCOPE", "off").to_ascii_lowercase(),
+            watermark_text: non_empty("WATERMARK_TEXT"),
+            watermark_image_path: non_empty("WATERMARK_IMAGE_PATH"),
+            watermark_position: env_or("WATERMARK_POSITION", "bottom-right").to_ascii_lowercase(),
+            watermark_opacity: env::var("WATERMARK_OPACITY")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(0.35)
+                .clamp(0.0, 1.0),
+            watermark_font_size: env::var("WATERMARK_FONT_SIZE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(24)
+                .clamp(8, 256),
+            watermark_font_path: non_empty("WATERMARK_FONT_PATH"),
         })
     }
     pub fn storage_configured(&self) -> bool {
@@ -175,6 +228,23 @@ impl AppConfig {
             rate_limit_upload: 1,
             rate_limit_api: 1,
             rate_limit_login: 1,
+            multipart_threshold_bytes: 8 * 1024 * 1024,
+            multipart_chunk_bytes: 8 * 1024 * 1024,
+            transcode_queue_db_path: path
+                .with_file_name("transcode.sqlite")
+                .to_string_lossy()
+                .into(),
+            transcode_max_retries: 3,
+            moderation_webhook_url: None,
+            moderation_sync: false,
+            moderation_timeout_seconds: 10,
+            watermark_scope: "off".into(),
+            watermark_text: None,
+            watermark_image_path: None,
+            watermark_position: "bottom-right".into(),
+            watermark_opacity: 0.35,
+            watermark_font_size: 24,
+            watermark_font_path: None,
         }
     }
 }

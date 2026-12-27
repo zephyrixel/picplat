@@ -1,14 +1,19 @@
 use crate::{
     auth::{AuthStore, Identity, TokenInfo},
-    catalog::{Album, CatalogMedia, CatalogStore, DiscoveredMedia, LibraryCatalog, Tag},
+    catalog::{
+        Album, CatalogMedia, CatalogStore, DiscoveredMedia, LibraryCatalog, MultipartSession, Tag,
+    },
     config::AppConfig,
     error::{api_error, ApiResult},
     metrics::AppMetrics,
+    moderation,
     purge::{Change, PurgeQueue},
     stats::AccessStats,
-    storage::{thumbnail_key, variant_prefix, Storage},
+    storage::{thumbnail_key, variant_prefix, MultipartPart, Storage},
+    transcode::{self, TranscodeQueue},
 };
 use axum::{
+    body::Bytes,
     extract::{Multipart, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -38,6 +43,7 @@ pub struct AppState {
     pub stats: Option<Arc<AccessStats>>,
     pub catalog: Arc<CatalogStore>,
     pub purge: Option<PurgeQueue>,
+    pub transcode: Option<Arc<TranscodeQueue>>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ImageItem {
@@ -68,6 +74,10 @@ pub struct ImageItem {
     pub folder: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moderation_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcode_status: Option<transcode::TranscodeStatus>,
 }
 #[derive(Debug, Deserialize)]
 pub struct ImageQuery {
@@ -108,6 +118,64 @@ pub struct LoginRequest {
 #[derive(Debug, Deserialize)]
 pub struct TokenRequest {
     pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MultipartInitiateRequest {
+    pub filename: String,
+    pub content_type: Option<String>,
+    pub size: u64,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MultipartCompleteRequest {
+    #[serde(default)]
+    pub parts: Vec<MultipartPartRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MultipartPartRequest {
+    pub part_number: i32,
+    pub etag: String,
+}
+
+fn select_multipart_parts(
+    mut parts: Vec<MultipartPart>,
+    requested: &[MultipartPartRequest],
+    expected_size: i64,
+) -> ApiResult<Vec<MultipartPart>> {
+    if !requested.is_empty() {
+        let requested: std::collections::HashMap<i32, &str> = requested
+            .iter()
+            .map(|part| (part.part_number, part.etag.as_str()))
+            .collect();
+        parts.retain(|part| {
+            requested
+                .get(&part.part_number)
+                .is_some_and(|etag| *etag == part.etag)
+        });
+    }
+    parts.sort_by_key(|part| part.part_number);
+    if parts.is_empty()
+        || parts.first().is_some_and(|part| part.part_number != 1)
+        || parts
+            .windows(2)
+            .any(|pair| pair[0].part_number + 1 != pair[1].part_number)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "分片未上传完整，无法合并",
+        ));
+    }
+    let total: i64 = parts.iter().map(|part| part.size).sum();
+    if total != expected_size {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "分片未上传完整，无法合并",
+        ));
+    }
+    Ok(parts)
 }
 
 pub async fn auth_login(
@@ -252,6 +320,10 @@ pub async fn health(State(state): State<AppState>) -> Response {
         "storage_ready": readiness,
         "max_upload_bytes": state.config.max_upload_bytes,
         "thumbnail_max_dimension": state.config.thumbnail_max_dimension,
+        "multipart_threshold_bytes": state.config.multipart_threshold_bytes,
+        "multipart_chunk_bytes": state.config.multipart_chunk_bytes,
+        "moderation_configured": moderation::configured(&state.config),
+        "watermark_scope": state.config.watermark_scope,
     })),
     )
         .into_response()
@@ -413,11 +485,15 @@ pub async fn upload(
         filename
     );
     let size = bytes.len() as i64;
-    let thumbnail = decoded
-        .as_ref()
-        .map(|image| encode_thumbnail(image, state.config.thumbnail_max_dimension))
-        .transpose()
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "生成缩略图失败"))?;
+    let thumbnail = if state.transcode.is_some() {
+        None
+    } else {
+        decoded
+            .as_ref()
+            .map(|image| encode_thumbnail(image, state.config.thumbnail_max_dimension))
+            .transpose()
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "生成缩略图失败"))?
+    };
     let uploaded_at = Utc::now().to_rfc3339();
     let mut metadata = std::collections::HashMap::new();
     metadata.insert("sha256".to_owned(), digest.clone());
@@ -435,6 +511,39 @@ pub async fn upload(
             auth.release_quota(user_id, size as u64);
         }
         return Err(error);
+    }
+    let mut moderation_status = "approved";
+    if state.config.moderation_sync && moderation::configured(&state.config) {
+        let status = moderation::notify(
+            state.config.clone(),
+            moderation::ModerationPayload {
+                event: "upload",
+                key: &key,
+                sha256: &digest,
+                size,
+                content_type: &content_type,
+                width: dimensions.map(|v| v.0),
+                height: dimensions.map(|v| v.1),
+            },
+        )
+        .await
+        .map_err(|error| {
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                format!("内容审核钩子失败: {error}"),
+            )
+        })?;
+        if status == moderation::ModerationStatus::Rejected {
+            let _ = state.storage.delete(&key).await;
+            if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
+                auth.release_quota(user_id, size as u64);
+            }
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "图片未通过内容审核",
+            ));
+        }
+        moderation_status = status.as_str();
     }
     let thumb_key = thumbnail.as_ref().map(|_| thumbnail_key(&key));
     if let (Some(thumbnail_key), Some(thumbnail_bytes)) = (&thumb_key, thumbnail) {
@@ -491,6 +600,49 @@ pub async fn upload(
     if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
         auth.audit(Some(user_id), "upload", json!({"key": key, "bytes": size}));
     }
+    if let Some(queue) = &state.transcode {
+        if decoded.is_some() {
+            if let Err(error) = queue.enqueue_thumbnail(&key) {
+                error!(%error, key, "transcode job enqueue failed");
+            }
+        }
+    }
+    if moderation::configured(&state.config) {
+        let _ = state.catalog.set_moderation_status(
+            &key,
+            if state.config.moderation_sync {
+                moderation_status
+            } else {
+                "pending"
+            },
+        );
+        if !state.config.moderation_sync {
+            let config = state.config.clone();
+            let catalog = state.catalog.clone();
+            let key_for_hook = key.clone();
+            let digest_for_hook = digest.clone();
+            let type_for_hook = content_type.clone();
+            tokio::spawn(async move {
+                let payload = moderation::ModerationPayload {
+                    event: "upload",
+                    key: &key_for_hook,
+                    sha256: &digest_for_hook,
+                    size,
+                    content_type: &type_for_hook,
+                    width: dimensions.map(|v| v.0),
+                    height: dimensions.map(|v| v.1),
+                };
+                match moderation::notify(config, payload).await {
+                    Ok(status) => {
+                        let _ = catalog.set_moderation_status(&key_for_hook, status.as_str());
+                    }
+                    Err(error) => {
+                        error!(%error, key = %key_for_hook, "内容审核钩子失败，图片保持待审")
+                    }
+                }
+            });
+        }
+    }
     info!(key = %key, bytes = size, thumbnail = thumb_key.is_some(), "image uploaded");
     if let Some(purge) = &state.purge {
         purge.invalidate(&state.storage, &key, Change::Upsert);
@@ -505,8 +657,398 @@ pub async fn upload(
             height: dimensions.map(|(_, height)| height),
             ..Default::default()
         }
-        .with_links(&state.storage, thumb_key.is_some()),
+        .with_links(&state.storage, thumb_key.is_some() || decoded.is_some()),
     ))
+}
+
+fn upload_identity(state: &AppState, headers: &HeaderMap) -> ApiResult<Option<Identity>> {
+    if state.auth.is_some() {
+        require_write_identity(state, headers)
+    } else if authorized(headers, &state.config) {
+        Ok(None)
+    } else {
+        Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "上传未开放匿名访问，请提供 X-Upload-Token",
+        ))
+    }
+}
+
+fn multipart_owner_matches(session: &MultipartSession, identity: Option<&Identity>) -> bool {
+    match (session.owner_id, identity) {
+        (None, None) => true,
+        (Some(owner), Some(identity)) => owner == identity.user.id,
+        _ => false,
+    }
+}
+
+pub async fn multipart_initiate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MultipartInitiateRequest>,
+) -> ApiResult<Json<Value>> {
+    let identity = upload_identity(&state, &headers)?;
+    if let Some(auth) = state.auth.as_ref() {
+        let key = identity
+            .as_ref()
+            .map(|value| value.user.id.to_string())
+            .unwrap_or_else(|| rate_key(&headers));
+        if !auth.allow_rate("upload", &key) {
+            return Err(api_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "上传请求过于频繁，请稍后再试",
+            ));
+        }
+    }
+    if body.size == 0 || body.size > state.config.max_upload_bytes {
+        return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "文件大小超过限制"));
+    }
+    if body.size < state.config.multipart_threshold_bytes {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "文件未达到分片上传阈值，请使用普通上传接口",
+        ));
+    }
+    let filename = safe_filename(&body.filename);
+    let content_type = body.content_type.clone().unwrap_or_else(|| {
+        MimeGuess::from_path(&filename)
+            .first_or_octet_stream()
+            .to_string()
+    });
+    if !state.config.allow_non_image && !content_type.starts_with("image/") {
+        return Err(api_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "只允许上传图片文件",
+        ));
+    }
+    if let (Some(auth), Some(identity)) = (state.auth.as_ref(), identity.as_ref()) {
+        auth.reserve_quota(identity.user.id, body.size)?;
+    }
+    let key = format!(
+        "{}{}{}/{}-{}",
+        identity
+            .as_ref()
+            .map(|v| format!("users/{}/", v.user.id))
+            .unwrap_or_default(),
+        Utc::now().format("%Y/%m/%d"),
+        "",
+        Uuid::new_v4(),
+        filename
+    );
+    let mut metadata = std::collections::HashMap::from([
+        ("size".to_owned(), body.size.to_string()),
+        ("filename".to_owned(), filename.clone()),
+    ]);
+    if let Some(digest) = &body.sha256 {
+        metadata.insert("sha256".into(), digest.clone());
+    }
+    if let Some(user_id) = identity.as_ref().map(|v| v.user.id) {
+        metadata.insert("owner-id".into(), user_id.to_string());
+    }
+    let upload_id = match state
+        .storage
+        .create_multipart_upload(&key, &content_type, metadata)
+        .await
+    {
+        Ok(id) => id,
+        Err(error) => {
+            if let (Some(auth), Some(identity)) = (state.auth.as_ref(), identity.as_ref()) {
+                auth.release_quota(identity.user.id, body.size);
+            }
+            return Err(error);
+        }
+    };
+    if let Err(error) = state.catalog.create_multipart_session(&MultipartSession {
+        upload_id: upload_id.clone(),
+        key: key.clone(),
+        owner_id: identity.as_ref().map(|v| v.user.id),
+        filename,
+        content_type,
+        size: body.size as i64,
+        sha256: body.sha256,
+    }) {
+        let _ = state.storage.abort_multipart_upload(&key, &upload_id).await;
+        if let (Some(auth), Some(identity)) = (state.auth.as_ref(), identity.as_ref()) {
+            auth.release_quota(identity.user.id, body.size);
+        }
+        return Err(catalog_failure(error));
+    }
+    Ok(Json(
+        json!({"upload_id": upload_id, "key": key, "chunk_size": state.config.multipart_chunk_bytes}),
+    ))
+}
+
+pub async fn multipart_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(upload_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let identity = upload_identity(&state, &headers)?;
+    let session = state
+        .catalog
+        .multipart_session(&upload_id)
+        .map_err(catalog_failure)?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "分片上传不存在或已过期"))?;
+    if !multipart_owner_matches(&session, identity.as_ref()) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "不能访问其他账户的分片上传",
+        ));
+    }
+    let parts = state
+        .storage
+        .list_multipart_parts(&session.key, &upload_id)
+        .await?;
+    Ok(Json(
+        json!({"upload_id": upload_id, "key": session.key, "size": session.size, "parts": parts.iter().map(|part| json!({"part_number": part.part_number, "etag": part.etag, "size": part.size})).collect::<Vec<_>>()}),
+    ))
+}
+
+pub async fn multipart_part(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((upload_id, part_number)): Path<(String, i32)>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let identity = upload_identity(&state, &headers)?;
+    let session = state
+        .catalog
+        .multipart_session(&upload_id)
+        .map_err(catalog_failure)?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "分片上传不存在或已过期"))?;
+    if !multipart_owner_matches(&session, identity.as_ref()) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "不能访问其他账户的分片上传",
+        ));
+    }
+    if body.is_empty() || body.len() as u64 > state.config.multipart_chunk_bytes as u64 {
+        return Err(api_error(StatusCode::BAD_REQUEST, "分片大小无效"));
+    }
+    let last_part = ((session.size as u64 + state.config.multipart_chunk_bytes as u64 - 1)
+        / state.config.multipart_chunk_bytes as u64) as i32;
+    if part_number != last_part && body.len() < 5 * 1024 * 1024 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "非最后分片至少需要 5 MiB",
+        ));
+    }
+    let part = state
+        .storage
+        .upload_multipart_part(&session.key, &upload_id, part_number, body)
+        .await?;
+    Ok(Json(
+        json!({"part_number": part.part_number, "etag": part.etag, "size": part.size}),
+    ))
+}
+
+pub async fn multipart_abort(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(upload_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let identity = upload_identity(&state, &headers)?;
+    let session = state
+        .catalog
+        .multipart_session(&upload_id)
+        .map_err(catalog_failure)?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "分片上传不存在或已过期"))?;
+    if !multipart_owner_matches(&session, identity.as_ref()) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "不能取消其他账户的分片上传",
+        ));
+    }
+    let result = state
+        .storage
+        .abort_multipart_upload(&session.key, &upload_id)
+        .await;
+    let _ = state.catalog.delete_multipart_session(&upload_id);
+    if let (Some(auth), Some(owner)) = (state.auth.as_ref(), session.owner_id) {
+        auth.release_quota(owner, session.size.max(0) as u64);
+    }
+    result?;
+    Ok(Json(json!({"aborted": true})))
+}
+
+pub async fn multipart_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(upload_id): Path<String>,
+    Json(body): Json<MultipartCompleteRequest>,
+) -> ApiResult<Json<ImageItem>> {
+    let identity = upload_identity(&state, &headers)?;
+    let session = state
+        .catalog
+        .multipart_session(&upload_id)
+        .map_err(catalog_failure)?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "分片上传不存在或已过期"))?;
+    if !multipart_owner_matches(&session, identity.as_ref()) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "不能完成其他账户的分片上传",
+        ));
+    }
+    let parts = select_multipart_parts(
+        state
+            .storage
+            .list_multipart_parts(&session.key, &upload_id)
+            .await?,
+        &body.parts,
+        session.size,
+    )?;
+    state
+        .storage
+        .complete_multipart_upload(&session.key, &upload_id, &parts)
+        .await?;
+    let bytes = match state.storage.get_object(&session.key).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = state.storage.delete(&session.key).await;
+            let _ = state.catalog.delete_multipart_session(&upload_id);
+            if let (Some(auth), Some(owner)) = (state.auth.as_ref(), session.owner_id) {
+                auth.release_quota(owner, session.size.max(0) as u64);
+            }
+            return Err(error);
+        }
+    };
+    let digest = sha256_digest(&bytes);
+    if !state.config.allow_non_image && image::load_from_memory(&bytes).is_err() {
+        let _ = state.storage.delete(&session.key).await;
+        let _ = state.catalog.delete_multipart_session(&upload_id);
+        if let (Some(auth), Some(owner)) = (state.auth.as_ref(), session.owner_id) {
+            auth.release_quota(owner, session.size.max(0) as u64);
+        }
+        return Err(api_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "文件内容不是有效图片",
+        ));
+    }
+    if state.auth.is_none() {
+        if let Some(existing) = state.storage.find_by_sha256(&digest).await? {
+            let _ = state.storage.delete(&session.key).await;
+            let _ = state.catalog.delete_multipart_session(&upload_id);
+            let item = ImageItem {
+                key: existing.key,
+                size: existing.size,
+                uploaded_at: existing.uploaded_at,
+                content_type: existing.content_type,
+                width: existing.width,
+                height: existing.height,
+                ..Default::default()
+            };
+            return Ok(Json(item.with_links(&state.storage, true)));
+        }
+    }
+    let decoded = image::load_from_memory(&bytes).ok();
+    let dimensions = decoded.as_ref().map(GenericImageView::dimensions);
+    let content_type = image_media_type(&bytes)
+        .unwrap_or(&session.content_type)
+        .to_owned();
+    let uploaded_at = Utc::now().to_rfc3339();
+    let moderation_status = if moderation::configured(&state.config) {
+        "pending"
+    } else {
+        "approved"
+    };
+    if state.config.moderation_sync && moderation::configured(&state.config) {
+        let status = moderation::notify(
+            state.config.clone(),
+            moderation::ModerationPayload {
+                event: "upload",
+                key: &session.key,
+                sha256: &digest,
+                size: session.size,
+                content_type: &content_type,
+                width: dimensions.map(|v| v.0),
+                height: dimensions.map(|v| v.1),
+            },
+        )
+        .await
+        .map_err(|error| {
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                format!("内容审核钩子失败: {error}"),
+            )
+        })?;
+        if status == moderation::ModerationStatus::Rejected {
+            let _ = state.storage.delete(&session.key).await;
+            let _ = state.catalog.delete_multipart_session(&upload_id);
+            if let (Some(auth), Some(owner)) = (state.auth.as_ref(), session.owner_id) {
+                auth.release_quota(owner, session.size.max(0) as u64);
+            }
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "图片未通过内容审核",
+            ));
+        }
+    }
+    state
+        .catalog
+        .upsert_uploaded(&DiscoveredMedia {
+            key: session.key.clone(),
+            owner_id: session.owner_id,
+            filename: session.filename.clone(),
+            uploaded_at: uploaded_at.clone(),
+            size: session.size,
+            content_type: content_type.clone(),
+            width: dimensions.map(|v| v.0),
+            height: dimensions.map(|v| v.1),
+        })
+        .map_err(catalog_failure)?;
+    if moderation::configured(&state.config) {
+        state
+            .catalog
+            .set_moderation_status(&session.key, moderation_status)
+            .map_err(catalog_failure)?;
+    }
+    let job = state
+        .transcode
+        .as_ref()
+        .and_then(|queue| queue.enqueue_thumbnail(&session.key).ok());
+    let _ = state.catalog.delete_multipart_session(&upload_id);
+    if let (Some(auth), Some(owner)) = (state.auth.as_ref(), session.owner_id) {
+        auth.audit(
+            Some(owner),
+            "upload",
+            json!({"key": session.key, "bytes": session.size}),
+        );
+    }
+    if moderation::configured(&state.config) && !state.config.moderation_sync {
+        let config = state.config.clone();
+        let catalog = state.catalog.clone();
+        tokio::spawn(moderation::notify_async(
+            config,
+            catalog,
+            session.key.clone(),
+            digest.clone(),
+            session.size,
+            content_type.clone(),
+            dimensions.map(|v| v.0),
+            dimensions.map(|v| v.1),
+        ));
+    }
+    if let Some(purge) = &state.purge {
+        purge.invalidate(&state.storage, &session.key, Change::Upsert);
+    }
+    let mut item = ImageItem {
+        key: session.key,
+        size: session.size,
+        uploaded_at,
+        content_type,
+        width: dimensions.map(|v| v.0),
+        height: dimensions.map(|v| v.1),
+        moderation_status: moderation::configured(&state.config).then(|| moderation_status.into()),
+        ..Default::default()
+    };
+    item.transcode_status = job.and_then(|_| {
+        state
+            .transcode
+            .as_ref()
+            .and_then(|queue| queue.status_for(&item.key).ok())
+            .flatten()
+    });
+    Ok(Json(item.with_links(&state.storage, decoded.is_some())))
 }
 pub async fn list_images(
     State(state): State<AppState>,
@@ -587,7 +1129,15 @@ pub async fn list_images(
         )
         .map_err(catalog_failure)?
         .into_iter()
-        .map(catalog_item)
+        .map(|item| {
+            let mut item = catalog_item(item);
+            item.transcode_status = state
+                .transcode
+                .as_ref()
+                .and_then(|queue| queue.status_for(&item.key).ok())
+                .flatten();
+            item
+        })
         .collect();
     sort_items(&mut items, sort);
     let start = boundary
@@ -928,7 +1478,7 @@ pub struct VariantQuery {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum VariantFormat {
+pub(crate) enum VariantFormat {
     Webp,
     Jpeg,
     Png,
@@ -953,7 +1503,7 @@ impl VariantFormat {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct VariantSpec {
+pub(crate) struct VariantSpec {
     width: Option<u32>,
     height: Option<u32>,
     quality: u8,
@@ -1051,6 +1601,7 @@ fn private_object_key(key: &str) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn encode_variant(source: &[u8], spec: VariantSpec) -> Result<Vec<u8>, String> {
     let image = image::load_from_memory(source).map_err(|_| "原图不是有效图片".to_owned())?;
     let image = resize_variant(image, spec.width, spec.height);
@@ -1086,6 +1637,56 @@ fn encode_variant(source: &[u8], spec: VariantSpec) -> Result<Vec<u8>, String> {
             image::codecs::png::PngEncoder::new_with_quality(
                 &mut output,
                 compression,
+                image::codecs::png::FilterType::Adaptive,
+            )
+            .write_image(rgba.as_raw(), width, height, ExtendedColorType::Rgba8)
+            .map_err(|error| format!("PNG 编码失败: {error}"))?;
+        }
+    }
+    Ok(output.into_inner())
+}
+
+pub(crate) fn encode_variant_with_watermark(
+    source: &[u8],
+    spec: VariantSpec,
+    config: &AppConfig,
+) -> Result<Vec<u8>, String> {
+    let image = image::load_from_memory(source).map_err(|_| "原图不是有效图片".to_owned())?;
+    let image = resize_variant(image, spec.width, spec.height);
+    let image = if transcode::watermark_enabled(config, true) {
+        transcode::apply_watermark(image, config).map_err(|error| error.to_string())?
+    } else {
+        image
+    };
+    encode_dynamic_variant(image, spec)
+}
+
+fn encode_dynamic_variant(image: DynamicImage, spec: VariantSpec) -> Result<Vec<u8>, String> {
+    let (width, height) = image.dimensions();
+    let mut output = Cursor::new(Vec::new());
+    match spec.format {
+        VariantFormat::Webp => {
+            let rgba = image.to_rgba8();
+            let mut encoder = image_webp::WebPEncoder::new(&mut output);
+            let mut params = image_webp::EncoderParams::default();
+            params.use_lossy = true;
+            params.lossy_quality = spec.quality;
+            encoder.set_params(params);
+            encoder
+                .encode(rgba.as_raw(), width, height, image_webp::ColorType::Rgba8)
+                .map_err(|error| format!("WebP 编码失败: {error}"))?;
+        }
+        VariantFormat::Jpeg => {
+            let rgb = image.to_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, spec.quality)
+                .write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
+                .map_err(|error| format!("JPEG 编码失败: {error}"))?;
+        }
+        VariantFormat::Png => {
+            let rgba = image.to_rgba8();
+            image::codecs::png::PngEncoder::new_with_quality(
+                &mut output,
+                image::codecs::png::CompressionType::Default,
                 image::codecs::png::FilterType::Adaptive,
             )
             .write_image(rgba.as_raw(), width, height, ExtendedColorType::Rgba8)
@@ -1287,6 +1888,7 @@ fn catalog_item(item: CatalogMedia) -> ImageItem {
         album: item.album,
         folder: item.folder,
         tags: item.tags,
+        moderation_status: Some(item.moderation_status),
         ..Default::default()
     }
 }
@@ -1465,5 +2067,56 @@ mod tests {
         assert_eq!(image_media_type(&bytes), Some("image/webp"));
         let unchanged = resize_variant(source.clone(), Some(1200), Some(1200));
         assert_eq!(unchanged.dimensions(), (800, 400));
+    }
+
+    #[test]
+    fn multipart_parts_are_sorted_and_must_cover_the_whole_object() {
+        let parts = vec![
+            MultipartPart {
+                part_number: 2,
+                etag: "b".into(),
+                size: 3,
+            },
+            MultipartPart {
+                part_number: 1,
+                etag: "a".into(),
+                size: 5,
+            },
+        ];
+        let selected = select_multipart_parts(parts, &[], 8).expect("parts should merge");
+        assert_eq!(
+            selected
+                .iter()
+                .map(|part| part.part_number)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(select_multipart_parts(
+            vec![MultipartPart {
+                part_number: 2,
+                etag: "b".into(),
+                size: 3
+            }],
+            &[],
+            3,
+        )
+        .is_err());
+        assert!(select_multipart_parts(
+            vec![
+                MultipartPart {
+                    part_number: 1,
+                    etag: "a".into(),
+                    size: 5
+                },
+                MultipartPart {
+                    part_number: 3,
+                    etag: "c".into(),
+                    size: 3
+                },
+            ],
+            &[],
+            8,
+        )
+        .is_err());
     }
 }

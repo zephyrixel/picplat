@@ -18,6 +18,20 @@ Picplat 是一个由 Rust 单二进制托管的现代中文图床。前端采用
 
 图片变体使用 `/v/{key}`，默认生成 WebP，也可以通过 `w`、`h`、`q` 和 `f` 指定最大宽高、质量和格式，例如 `/v/2026/12/27/id-photo.png?w=1200&h=900&q=80&f=webp`。`f` 支持 `webp`、`jpeg` 和 `png`，宽高上限为 4096，输出像素上限为约 1677 万，质量范围为 1 到 100。变体会按原图键和规范化参数缓存到 `_variants/` 并默认使用一年 immutable 缓存。`/i/{key}` 仍是原图直链，也兼容附加这些参数，`thumbnail_url` 继续指向上传时生成的固定缩略图。
 
+### 分片上传与后台处理
+
+达到 `MULTIPART_THRESHOLD_BYTES` 的文件使用 S3 原生 multipart upload。浏览器按 `MULTIPART_CHUNK_BYTES` 顺序上传分片，并把 upload ID、已完成分片和 ETag 保存在 `localStorage`。刷新页面后会查询 S3 已有分片并继续，重试只补传缺失分片。取消会调用 abort 清理未完成分片。小文件继续使用 `/api/upload` 的普通 multipart 表单路径。完成分片后仍会重新计算 SHA-256，匿名模式命中已有索引会删除临时对象并返回秒传结果，账户模式继续按账户配额和速率限制隔离。
+
+原图完成写入后，缩略图任务进入 `TRANSCODE_QUEUE_DB_PATH` 指向的 SQLite 队列，后台 worker 会在进程重启后继续处理。失败任务按 `TRANSCODE_MAX_RETRIES` 重试，图库响应中的 `transcode_status` 显示 pending、running、succeeded 或 failed。原图上传响应不会等待缩略图生成，变体仍在首次访问时按需生成并缓存。
+
+### 内容审核钩子
+
+设置 `MODERATION_WEBHOOK_URL` 后，应用发送包含 `event`、对象键、SHA-256、大小、MIME 和尺寸的 JSON 请求。默认异步通知，图片先标记为 `pending`，审核返回 `approved`、`rejected` 或 `pending` 后更新 catalog。待审和拒绝图片不会出现在开放图库，也不能通过 `/i/` 或 `/v/` 访问。账户本人可以在图库元数据中看到审核状态。`MODERATION_SYNC=true` 会在上传请求内等待结果，拒绝会删除对象并回滚配额。审核钩子未配置时状态为 approved，现有行为不变。钩子失败时异步图片保持待审，避免未审核内容公开。
+
+### 水印
+
+水印默认关闭。`WATERMARK_SCOPE` 可设为 `variants`、`direct` 或 `both`，分别作用于变体入口、原图直链返回的派生响应，或两者都作用。可配置文字或 `WATERMARK_IMAGE_PATH` 图片水印、`WATERMARK_POSITION`、`WATERMARK_OPACITY`、`WATERMARK_FONT_SIZE` 和 `WATERMARK_FONT_PATH`。水印只写入响应或 `_variants/`、缩略图派生对象，原图对象始终保持不变。
+
 ## 本地开发
 
 需要 Bun 和 Rust 工具链。

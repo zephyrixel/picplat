@@ -23,6 +23,7 @@ export const createToken = (name: string) => api<TokenInfo & { token: string; wa
 export const revokeToken = (id: number) => api(`/api/auth/tokens/${id}`, { method: 'DELETE' })
 
 export function uploadFile(file: File, onProgress: (progress: number) => void, signal?: AbortSignal): Promise<ImageItem> {
+  if (file.size >= 8 * 1024 * 1024) return uploadMultipartFile(file, onProgress, signal)
   return new Promise((resolve, reject) => {
     const body = new FormData()
     body.append('file', file)
@@ -52,6 +53,81 @@ export function uploadFile(file: File, onProgress: (progress: number) => void, s
     }
     xhr.send(body)
   })
+}
+
+type MultipartPart = { part_number: number; etag: string; size?: number }
+type MultipartSession = { upload_id: string; key: string; chunk_size: number; parts?: MultipartPart[] }
+const MULTIPART_SESSION_PREFIX = 'picplat-multipart:'
+
+function multipartSessionKey(file: File): string {
+  return `${MULTIPART_SESSION_PREFIX}${file.name}:${file.size}:${file.lastModified}:${file.type}`
+}
+
+function csrfHeaders(): HeadersInit {
+  const csrf = document.cookie.split('; ').find(value => value.startsWith('picplat_csrf='))?.split('=').slice(1).join('=')
+  return csrf ? { 'x-csrf-token': decodeURIComponent(csrf) } : {}
+}
+
+async function multipartJson<T>(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
+  const headers = new Headers(init.headers)
+  Object.entries(csrfHeaders()).forEach(([key, value]) => headers.set(key, value))
+  const response = await fetch(path, { ...init, headers, credentials: 'same-origin', signal })
+  const data = await response.json().catch(() => ({ error: `请求失败（${response.status}）` }))
+  if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`)
+  return data as T
+}
+
+async function uploadMultipartFile(file: File, onProgress: (progress: number) => void, signal?: AbortSignal): Promise<ImageItem> {
+  const key = multipartSessionKey(file)
+  let session: MultipartSession | undefined
+  try { session = JSON.parse(localStorage.getItem(key) || 'null') as MultipartSession | undefined } catch { session = undefined }
+  if (session) {
+    try {
+      const status = await multipartJson<MultipartSession>(`/api/upload/multipart/${encodeURIComponent(session.upload_id)}`, {}, signal)
+      session = { ...session, ...status, parts: status.parts ?? session.parts ?? [] }
+    } catch {
+      session = undefined
+      localStorage.removeItem(key)
+    }
+  }
+  if (!session) {
+    session = await multipartJson<MultipartSession>('/api/upload/multipart', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ filename: file.name, content_type: file.type || 'application/octet-stream', size: file.size }),
+    }, signal)
+    localStorage.setItem(key, JSON.stringify(session))
+  }
+  const chunkSize = session.chunk_size || 8 * 1024 * 1024
+  const parts = new Map<number, MultipartPart>((session.parts || []).map(part => [part.part_number, part]))
+  const count = Math.ceil(file.size / chunkSize)
+  onProgress(Math.round(parts.size / count * 100))
+  try {
+    for (let index = 0; index < count; index += 1) {
+      if (signal?.aborted) throw new DOMException('上传已取消', 'AbortError')
+      const partNumber = index + 1
+      if (parts.has(partNumber)) continue
+      const chunk = file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize))
+      const result = await multipartJson<MultipartPart>(`/api/upload/multipart/${encodeURIComponent(session.upload_id)}/parts/${partNumber}`, {
+        method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: chunk,
+      }, signal)
+      parts.set(partNumber, result)
+      localStorage.setItem(key, JSON.stringify({ ...session, parts: Array.from(parts.values()) }))
+      onProgress(Math.round(parts.size / count * 100))
+    }
+    const result = await multipartJson<ImageItem>(`/api/upload/multipart/${encodeURIComponent(session.upload_id)}/complete`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ parts: Array.from(parts.values()).sort((a, b) => a.part_number - b.part_number) }),
+    }, signal)
+    localStorage.removeItem(key)
+    onProgress(100)
+    return result
+  } catch (error) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+      void fetch(`/api/upload/multipart/${encodeURIComponent(session.upload_id)}`, { method: 'DELETE', headers: csrfHeaders(), credentials: 'same-origin' })
+      localStorage.removeItem(key)
+    }
+    throw error
+  }
 }
 
 export function listImages({ query = '', sort = 'newest' as SortMode, cursor, limit = 40, album, tag, folder }: { query?: string; sort?: SortMode; cursor?: string; limit?: number; album?: number; tag?: string; folder?: string } = {}): Promise<GalleryPage> {

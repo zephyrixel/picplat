@@ -5,7 +5,10 @@ use crate::{
 };
 use aws_config::{BehaviorVersion, Region};
 use aws_sdk_s3::{
-    operation::get_object::GetObjectOutput, primitives::ByteStream, Client as S3Client,
+    operation::get_object::GetObjectOutput,
+    primitives::ByteStream,
+    types::{CompletedMultipartUpload, CompletedPart},
+    Client as S3Client,
 };
 use axum::{
     body::{Body, Bytes},
@@ -24,6 +27,13 @@ pub struct DedupHit {
     pub uploaded_at: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MultipartPart {
+    pub part_number: i32,
+    pub etag: String,
+    pub size: i64,
 }
 
 #[derive(Clone)]
@@ -174,6 +184,164 @@ impl Storage {
             error!(error = %e, key, "S3 upload failed");
             api_error(StatusCode::BAD_GATEWAY, "对象存储上传失败，请检查 S3 配置")
         })?;
+        Ok(())
+    }
+
+    pub async fn create_multipart_upload(
+        &self,
+        key: &str,
+        content_type: &str,
+        metadata: HashMap<String, String>,
+    ) -> ApiResult<String> {
+        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
+        let bucket = self.bucket()?;
+        let mut request = client
+            .create_multipart_upload()
+            .bucket(bucket)
+            .key(key)
+            .content_type(content_type)
+            .cache_control(if self.config.links.protected() {
+                "private, no-store"
+            } else {
+                "public, max-age=31536000, immutable"
+            });
+        for (name, value) in metadata {
+            request = request.metadata(name, value);
+        }
+        request
+            .send()
+            .await
+            .map_err(|error| {
+                error!(error = %error, key, "S3 multipart initiation failed");
+                api_error(StatusCode::BAD_GATEWAY, "对象存储分片上传初始化失败")
+            })?
+            .upload_id
+            .ok_or_else(|| api_error(StatusCode::BAD_GATEWAY, "对象存储未返回分片上传 ID"))
+    }
+
+    pub async fn upload_multipart_part(
+        &self,
+        key: &str,
+        upload_id: &str,
+        part_number: i32,
+        bytes: Bytes,
+    ) -> ApiResult<MultipartPart> {
+        if !(1..=10_000).contains(&part_number) {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "分片编号必须在 1 到 10000 之间",
+            ));
+        }
+        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
+        let bucket = self.bucket()?;
+        let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+        let response = client
+            .upload_part()
+            .bucket(bucket)
+            .key(key)
+            .upload_id(upload_id)
+            .part_number(part_number)
+            .body(ByteStream::from(bytes))
+            .send()
+            .await
+            .map_err(|error| {
+                error!(error = %error, key, part_number, "S3 multipart part upload failed");
+                api_error(StatusCode::BAD_GATEWAY, "对象存储分片上传失败")
+            })?;
+        let etag = response
+            .e_tag
+            .ok_or_else(|| api_error(StatusCode::BAD_GATEWAY, "对象存储未返回分片校验值"))?;
+        Ok(MultipartPart {
+            part_number,
+            etag,
+            size,
+        })
+    }
+
+    pub async fn list_multipart_parts(
+        &self,
+        key: &str,
+        upload_id: &str,
+    ) -> ApiResult<Vec<MultipartPart>> {
+        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
+        let bucket = self.bucket()?;
+        let response = client
+            .list_parts()
+            .bucket(bucket)
+            .key(key)
+            .upload_id(upload_id)
+            .send()
+            .await
+            .map_err(|error| {
+                error!(error = %error, key, "S3 multipart parts listing failed");
+                api_error(StatusCode::NOT_FOUND, "分片上传不存在或已过期")
+            })?;
+        Ok(response
+            .parts
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|part| {
+                Some(MultipartPart {
+                    part_number: part.part_number?,
+                    etag: part.e_tag?,
+                    size: part.size.unwrap_or_default(),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn complete_multipart_upload(
+        &self,
+        key: &str,
+        upload_id: &str,
+        parts: &[MultipartPart],
+    ) -> ApiResult<()> {
+        if parts.is_empty() {
+            return Err(api_error(StatusCode::BAD_REQUEST, "至少需要一个已上传分片"));
+        }
+        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
+        let bucket = self.bucket()?;
+        let completed = parts
+            .iter()
+            .map(|part| {
+                CompletedPart::builder()
+                    .part_number(part.part_number)
+                    .e_tag(&part.etag)
+                    .build()
+            })
+            .collect::<Vec<_>>();
+        let multipart = CompletedMultipartUpload::builder()
+            .set_parts(Some(completed))
+            .build();
+        client
+            .complete_multipart_upload()
+            .bucket(bucket)
+            .key(key)
+            .upload_id(upload_id)
+            .multipart_upload(multipart)
+            .send()
+            .await
+            .map_err(|error| {
+                error!(error = %error, key, "S3 multipart completion failed");
+                api_error(StatusCode::BAD_GATEWAY, "对象存储分片合并失败")
+            })?;
+        Ok(())
+    }
+
+    pub async fn abort_multipart_upload(&self, key: &str, upload_id: &str) -> ApiResult<()> {
+        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
+        let bucket = self.bucket()?;
+        client
+            .abort_multipart_upload()
+            .bucket(bucket)
+            .key(key)
+            .upload_id(upload_id)
+            .send()
+            .await
+            .map_err(|error| {
+                error!(error = %error, key, "S3 multipart abort failed");
+                api_error(StatusCode::BAD_GATEWAY, "清理未完成分片失败")
+            })?;
         Ok(())
     }
     pub async fn find_by_sha256(&self, digest: &str) -> ApiResult<Option<DedupHit>> {

@@ -107,6 +107,7 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
             metrics: Arc::new(metrics::AppMetrics::new()),
             config,
             purge: None,
+            transcode: None,
         },
         requests,
     )

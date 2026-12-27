@@ -4,10 +4,12 @@ mod config;
 mod error;
 mod links;
 mod metrics;
+mod moderation;
 mod purge;
 mod routes;
 mod stats;
 mod storage;
+mod transcode;
 
 use axum::{
     body::Body,
@@ -21,7 +23,8 @@ use axum::{
 use config::AppConfig;
 use routes::{
     access_stats, auth_login, auth_logout, auth_me, create_token, delete_images, direct_link,
-    health, image_variant, list_images, list_tokens, metrics as metrics_endpoint, revoke_token,
+    health, image_variant, list_images, list_tokens, metrics as metrics_endpoint, multipart_abort,
+    multipart_complete, multipart_initiate, multipart_part, multipart_status, revoke_token,
     sign_link, upload, AppState,
 };
 use std::{path::PathBuf, sync::Arc};
@@ -51,6 +54,12 @@ async fn main() -> anyhow::Result<()> {
         .map(Arc::new);
     let catalog = Arc::new(catalog::CatalogStore::open(&config.catalog_db_path)?);
     let storage = storage::Storage::from_config(config.clone()).await;
+    let transcode = Arc::new(transcode::TranscodeQueue::open(
+        &config.transcode_queue_db_path,
+        storage.clone(),
+        config.clone(),
+    )?);
+    let transcode_worker = tokio::spawn(transcode.clone().run());
     let auth = auth::AuthStore::open(&config)?.map(Arc::new);
     let app_state = AppState {
         config: config.clone(),
@@ -60,6 +69,7 @@ async fn main() -> anyhow::Result<()> {
         stats,
         catalog,
         purge,
+        transcode: Some(transcode),
     };
     let addr = format!("{}:{}", config.host, config.port);
     let listener = TcpListener::bind(&addr).await?;
@@ -75,6 +85,7 @@ async fn main() -> anyhow::Result<()> {
             tracing::warn!("CDN purge queue did not drain before shutdown");
         }
     }
+    transcode_worker.abort();
     Ok(())
 }
 
@@ -115,6 +126,10 @@ fn router(app_state: AppState) -> Router {
         .route("/api/auth/tokens/:id", delete(revoke_token))
         .route("/metrics", get(metrics_endpoint))
         .route("/api/upload", post(upload))
+        .route("/api/upload/multipart", post(multipart_initiate))
+        .route("/api/upload/multipart/:upload_id", get(multipart_status).delete(multipart_abort))
+        .route("/api/upload/multipart/:upload_id/parts/:part_number", post(multipart_part))
+        .route("/api/upload/multipart/:upload_id/complete", post(multipart_complete))
         .route("/api/images", get(list_images).delete(delete_images))
         .route("/api/images/metadata", axum::routing::patch(routes::organize_images))
         .route("/api/library", get(routes::library))
