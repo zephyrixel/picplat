@@ -1,4 +1,4 @@
-import type { GalleryPage, ImageItem, SortMode } from './types'
+import type { Album, GalleryPage, ImageItem, LibraryCatalog, SortMode, Tag } from './types'
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? 'GET').toUpperCase()
@@ -54,10 +54,19 @@ export function uploadFile(file: File, onProgress: (progress: number) => void, s
   })
 }
 
-export function listImages({ query = '', sort = 'newest' as SortMode, cursor, limit = 40 }: { query?: string; sort?: SortMode; cursor?: string; limit?: number } = {}): Promise<GalleryPage> {
+export function listImages({ query = '', sort = 'newest' as SortMode, cursor, limit = 40, album, tag, folder }: { query?: string; sort?: SortMode; cursor?: string; limit?: number; album?: number; tag?: string; folder?: string } = {}): Promise<GalleryPage> {
   const params = new URLSearchParams({ sort, limit: String(limit) })
   if (query) params.set('q', query)
   if (cursor) params.set('cursor', cursor)
+  if (album) params.set('album', String(album))
+  if (tag) params.set('tag', tag)
+  if (folder) params.set('folder', folder)
   return api<GalleryPage>(`/api/images?${params}`)
 }
 export const deleteImages = (keys: string[]) => api('/api/images', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys }) })
+export const getLibrary = () => api<LibraryCatalog>('/api/library')
+export const createAlbum = (name: string) => api<Album>('/api/albums', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })
+export const deleteAlbum = (id: number) => api(`/api/albums/${id}`, { method: 'DELETE' })
+export const createTag = (name: string) => api<Tag>('/api/tags', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })
+export const deleteTag = (id: number) => api(`/api/tags/${id}`, { method: 'DELETE' })
+export const organizeImages = (body: { keys: string[]; album_id?: number; clear_album?: boolean; folder?: string; tags?: string[]; filename?: string }) => api<{ updated: number }>('/api/images/metadata', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })

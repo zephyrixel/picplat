@@ -2,6 +2,7 @@
 use super::*;
 use crate::{
     auth::AuthStore,
+    catalog::CatalogStore,
     links::{Referers, Signing},
     storage::Storage,
 };
@@ -102,6 +103,7 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
                 .stats_db_path
                 .as_deref()
                 .map(|path| Arc::new(stats::AccessStats::open(path).unwrap())),
+            catalog: Arc::new(CatalogStore::open(":memory:").unwrap()),
             metrics: Arc::new(metrics::AppMetrics::new()),
             config,
             purge: None,

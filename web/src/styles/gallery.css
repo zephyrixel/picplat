@@ -8,7 +8,9 @@
 .search { display:flex; align-items:center; gap:7px; height:34px; padding:0 11px; border:1px solid var(--line); background:var(--surface); border-radius:8px; color:var(--muted) }
 .search input { border:0; outline:0; color:var(--text); background:none; width:145px; font-size:11px }
 .library-tools select { height:34px; padding:0 9px; border:1px solid var(--line); border-radius:8px; color:var(--muted); background:var(--surface); font-size:11px; outline:0 }
-.gallery { columns:4 210px; column-gap:14px }
+.gallery-viewport { height:min(72vh, 820px); overflow:auto; contain:strict; padding:2px }
+.gallery-virtual-content { position:relative; width:100% }
+.gallery-virtual-row { position:absolute; inset-inline:0; top:0; display:grid; gap:14px; align-items:start; padding-bottom:14px }
 .tile { position:relative; break-inside:avoid; margin-bottom:14px; overflow:hidden; background:var(--surface); border:1px solid var(--line); border-radius:11px; transition:.25s }
 .tile:hover { transform:translateY(-3px); box-shadow:0 14px 30px #0002 }
 .tile.selected { border-color:var(--primary) }
@@ -20,6 +22,8 @@
 .tile-info { padding:10px 11px 11px }
 .tile-name { font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .tile-meta { color:var(--muted); font-size:9px; margin-top:4px }
+.tile-labels { display:flex; flex-wrap:wrap; gap:4px; margin-top:7px }
+.tile-labels span { color:var(--primary); background:#8d7aff12; border-radius:4px; padding:2px 5px; font-size:9px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .copy-mini { display:flex; gap:5px; align-items:center; margin-top:9px; padding:0; border:0; background:none; color:var(--primary); font-size:10px }
 .empty { min-height:255px; display:flex; align-items:center; justify-content:center; flex-direction:column; color:var(--muted); border:1px dashed var(--line); border-radius:12px }
 .empty h3 { color:var(--text); margin:14px 0 3px; font-size:15px }
@@ -32,4 +36,18 @@
 .bulkbar { justify-content:space-between; color:var(--muted); background:var(--surface2); border-color:var(--line) }
 .load-more { display:flex; justify-content:center; padding:8px 0 4px }
 .load-more button:disabled { cursor:wait; opacity:.65 }
+.virtual-loading { display:flex; justify-content:center; align-items:center; gap:6px; padding:12px; color:var(--muted); font-size:11px }
+.library-filter-row { display:flex; flex-wrap:wrap; gap:8px; margin:-5px 0 18px }
+.filter-select { display:flex; align-items:center; gap:6px; height:32px; padding:0 9px; color:var(--muted); background:var(--surface); border:1px solid var(--line); border-radius:8px }
+.filter-select select { border:0; outline:0; background:transparent; color:var(--text); font-size:11px; max-width:180px }
+.library-manage-toggle { height:32px; font-size:11px }
+.library-manager { position:relative; flex-basis:100%; display:grid; grid-template-columns:repeat(2,minmax(220px,1fr)); gap:10px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--surface2) }
+.library-manager form { display:flex; gap:6px }
+.library-manager input,.organizer input,.organizer select { min-width:0; flex:1; height:30px; border:1px solid var(--line); border-radius:6px; padding:0 8px; background:var(--surface); color:var(--text); font-size:11px }
+.library-manager-list { display:grid; gap:3px; align-content:start; max-height:100px; overflow:auto }
+.library-manager-list div { display:flex; align-items:center; justify-content:space-between; color:var(--muted); font-size:10px }
+.organizer { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 12px; margin:-5px 0 15px; border:1px solid #8d7aff44; border-radius:9px; background:#8d7aff0d; color:var(--muted); font-size:11px }
+.organizer > strong { display:flex; gap:5px; align-items:center; color:var(--text) }
+.organizer-field { display:flex; align-items:center; gap:5px; flex:1; min-width:180px }
+.organizer-field input[type=checkbox] { flex:none; accent-color:var(--primary) }
 .danger-btn { color:var(--danger); background:#ff6e8510; border-color:#ff6e8533 }

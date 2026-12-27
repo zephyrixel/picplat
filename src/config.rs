@@ -16,6 +16,7 @@ pub struct AppConfig {
     pub public_base_url: Option<String>,
     pub links: LinkPolicy,
     pub stats_db_path: Option<String>,
+    pub catalog_db_path: String,
     pub purge_hook: Option<PurgeHook>,
     pub max_upload_bytes: u64,
     pub thumbnail_max_dimension: u32,
@@ -78,6 +79,7 @@ impl AppConfig {
                 non_empty("ACCESS_STATS_DB_PATH")
                     .unwrap_or_else(|| "./data/picplat-stats.sqlite".into())
             }),
+            catalog_db_path: env_or("CATALOG_DB_PATH", "./data/picplat-catalog.sqlite"),
             purge_hook,
             max_upload_bytes: env::var("MAX_UPLOAD_BYTES")
                 .ok()
@@ -152,6 +154,10 @@ impl AppConfig {
             public_base_url: None,
             links: LinkPolicy::default(),
             stats_db_path: None,
+            catalog_db_path: path
+                .with_file_name("catalog.sqlite")
+                .to_string_lossy()
+                .into(),
             purge_hook: None,
             max_upload_bytes: 10 * 1024 * 1024,
             thumbnail_max_dimension: 640,

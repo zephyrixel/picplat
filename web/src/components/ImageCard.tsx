@@ -15,8 +15,9 @@ export function ImageCard({ item, selected, onSelect, onOpen, onCopy }: { item: 
       }}/>
     </button>
     <div className="tile-info">
-      <div className="tile-name" title={item.key}>{item.key.split('/').pop()}</div>
+      <div className="tile-name" title={item.key}>{item.filename ?? item.key.split('/').pop()}</div>
       <div className="tile-meta">{formatBytes(item.size)} · {formatDate(item.uploaded_at)}</div>
+      {(item.album || item.folder || item.tags?.length) && <div className="tile-labels">{item.album && <span>{item.album}</span>}{item.folder && <span>{item.folder}</span>}{item.tags?.map(tag => <span key={tag}>#{tag}</span>)}</div>}
       <button className="copy-mini" onClick={onCopy}><Copy size={14}/>复制直链</button>
     </div>
   </article>

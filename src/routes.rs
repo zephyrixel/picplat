@@ -1,5 +1,6 @@
 use crate::{
     auth::{AuthStore, Identity, TokenInfo},
+    catalog::{Album, CatalogMedia, CatalogStore, DiscoveredMedia, LibraryCatalog, Tag},
     config::AppConfig,
     error::{api_error, ApiResult},
     metrics::AppMetrics,
@@ -35,6 +36,7 @@ pub struct AppState {
     pub metrics: Arc<AppMetrics>,
     pub auth: Option<Arc<AuthStore>>,
     pub stats: Option<Arc<AccessStats>>,
+    pub catalog: Arc<CatalogStore>,
     pub purge: Option<PurgeQueue>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
@@ -56,6 +58,16 @@ pub struct ImageItem {
     pub preview_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 pub struct ImageQuery {
@@ -63,10 +75,29 @@ pub struct ImageQuery {
     pub sort: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<usize>,
+    pub album: Option<i64>,
+    pub tag: Option<String>,
+    pub folder: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 pub struct DeleteRequest {
     pub keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CollectionRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OrganizeRequest {
+    pub keys: Vec<String>,
+    pub album_id: Option<i64>,
+    #[serde(default)]
+    pub clear_album: bool,
+    pub folder: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub filename: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -342,18 +373,29 @@ pub async fn upload(
                 sha256 = %digest,
                 "image upload deduplicated"
             );
-            return Ok(Json(
-                ImageItem {
-                    key: existing.key,
-                    size: existing.size,
-                    uploaded_at: existing.uploaded_at,
-                    content_type: existing.content_type,
-                    width: existing.width,
-                    height: existing.height,
-                    ..Default::default()
-                }
-                .with_links(&state.storage, true),
-            ));
+            let item = ImageItem {
+                key: existing.key,
+                size: existing.size,
+                uploaded_at: existing.uploaded_at,
+                content_type: existing.content_type,
+                width: existing.width,
+                height: existing.height,
+                ..Default::default()
+            };
+            state
+                .catalog
+                .upsert_uploaded(&DiscoveredMedia {
+                    key: item.key.clone(),
+                    owner_id: None,
+                    filename: item.key.rsplit('/').next().unwrap_or("image").to_owned(),
+                    uploaded_at: item.uploaded_at.clone(),
+                    size: item.size,
+                    content_type: item.content_type.clone(),
+                    width: item.width,
+                    height: item.height,
+                })
+                .map_err(catalog_failure)?;
+            return Ok(Json(item.with_links(&state.storage, true)));
         }
     }
     let reserved_user = identity.as_ref().map(|value| value.user.id);
@@ -424,6 +466,28 @@ pub async fn upload(
             return Err(error);
         }
     }
+    if let Err(error) = state.catalog.upsert_uploaded(&DiscoveredMedia {
+        key: key.clone(),
+        owner_id: reserved_user.map(|value| value),
+        filename: key.rsplit('/').next().unwrap_or("image").to_owned(),
+        uploaded_at: uploaded_at.clone(),
+        size,
+        content_type: content_type.clone(),
+        width: dimensions.map(|(width, _)| width),
+        height: dimensions.map(|(_, height)| height),
+    }) {
+        let _ = state.storage.delete(&key).await;
+        if thumb_key.is_some() {
+            let _ = state.storage.delete(&thumbnail_key(&key)).await;
+        }
+        if state.auth.is_none() {
+            let _ = state.storage.delete_sha256_index(&digest).await;
+        }
+        if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
+            auth.release_quota(user_id, size as u64);
+        }
+        return Err(catalog_failure(error));
+    }
     if let (Some(auth), Some(user_id)) = (state.auth.as_ref(), reserved_user) {
         auth.audit(Some(user_id), "upload", json!({"key": key, "bytes": size}));
     }
@@ -469,12 +533,17 @@ pub async fn list_images(
     let sort = normalize_sort(query.sort.as_deref());
     let search = query.q.unwrap_or_default();
     let limit = query.limit.unwrap_or(40).clamp(1, 100);
-    let boundary = decode_cursor(query.cursor.as_deref(), &search, sort, limit)?;
+    let cursor_filter = format!(
+        "q={search}\u{1f}album={:?}\u{1f}tag={:?}\u{1f}folder={:?}",
+        query.album, query.tag, query.folder
+    );
+    let boundary = decode_cursor(query.cursor.as_deref(), &cursor_filter, sort, limit)?;
     let objects = list_all_objects(client, bucket).await?;
+    let owner_id = identity.as_ref().map(|value| value.user.id);
     let prefix = identity
         .as_ref()
         .map(|value| format!("users/{}/", value.user.id));
-    let mut items = Vec::new();
+    let mut discovered = Vec::new();
     for object in objects {
         let Some(key) = object.key else { continue };
         if let Some(prefix) = &prefix {
@@ -485,24 +554,41 @@ pub async fn list_images(
         if private_object_key(&key) {
             continue;
         }
-        if !search.is_empty() && !key.to_lowercase().contains(&search.to_lowercase()) {
-            continue;
-        }
         let size = object.size.unwrap_or(0);
         let uploaded_at = object
             .last_modified
             .map(|v| v.to_string())
             .unwrap_or_default();
-        items.push(ImageItem {
+        discovered.push(DiscoveredMedia {
             key: key.clone(),
-            size,
+            owner_id,
+            filename: key.rsplit('/').next().unwrap_or("image").to_owned(),
             uploaded_at,
+            size,
             content_type: MimeGuess::from_path(&key)
                 .first_or_octet_stream()
                 .to_string(),
-            ..Default::default()
+            width: None,
+            height: None,
         });
     }
+    state
+        .catalog
+        .reconcile(owner_id, &discovered)
+        .map_err(catalog_failure)?;
+    let mut items: Vec<ImageItem> = state
+        .catalog
+        .list_media(
+            owner_id,
+            (!search.trim().is_empty()).then_some(search.as_str()),
+            query.album,
+            query.tag.as_deref(),
+            query.folder.as_deref(),
+        )
+        .map_err(catalog_failure)?
+        .into_iter()
+        .map(catalog_item)
+        .collect();
     sort_items(&mut items, sort);
     let start = boundary
         .as_ref()
@@ -519,7 +605,7 @@ pub async fn list_images(
         .map(|item| item.with_links(&state.storage, true))
         .collect();
     let next_cursor = if end < items.len() {
-        Some(encode_cursor(&items[end - 1], &search, sort, limit))
+        Some(encode_cursor(&items[end - 1], &cursor_filter, sort, limit))
     } else {
         None
     };
@@ -711,6 +797,16 @@ pub async fn delete_images(
                 }
             }
         }
+        if let Err(error) = state
+            .catalog
+            .delete_media(key, identity.as_ref().map(|value| value.user.id))
+        {
+            error!(
+                key,
+                ?error,
+                "catalog metadata delete failed after object deletion"
+            );
+        }
         if let Some(purge) = &state.purge {
             purge.invalidate(&state.storage, key, Change::Delete);
         }
@@ -726,6 +822,97 @@ pub async fn delete_images(
     }
     info!(count = body.keys.len(), "images deleted");
     Ok(Json(json!({ "deleted": body.keys.len() })))
+}
+
+pub async fn library(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<LibraryCatalog>> {
+    let identity = require_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    state
+        .catalog
+        .library(identity.as_ref().map(|value| value.user.id))
+        .map(Json)
+        .map_err(catalog_failure)
+}
+
+pub async fn create_album(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CollectionRequest>,
+) -> ApiResult<Json<Album>> {
+    let identity = require_catalog_write_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    state
+        .catalog
+        .create_album(identity.as_ref().map(|value| value.user.id), &body.name)
+        .map(Json)
+        .map_err(map_catalog_write_error)
+}
+
+pub async fn delete_album(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let identity = require_catalog_write_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    let deleted = state
+        .catalog
+        .delete_album(identity.as_ref().map(|value| value.user.id), id)
+        .map_err(catalog_failure)?;
+    Ok(Json(json!({"deleted": deleted})))
+}
+
+pub async fn create_tag(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CollectionRequest>,
+) -> ApiResult<Json<Tag>> {
+    let identity = require_catalog_write_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    state
+        .catalog
+        .create_tag(identity.as_ref().map(|value| value.user.id), &body.name)
+        .map(Json)
+        .map_err(map_catalog_write_error)
+}
+
+pub async fn delete_tag(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let identity = require_catalog_write_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    let deleted = state
+        .catalog
+        .delete_tag(identity.as_ref().map(|value| value.user.id), id)
+        .map_err(catalog_failure)?;
+    Ok(Json(json!({"deleted": deleted})))
+}
+
+pub async fn organize_images(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<OrganizeRequest>,
+) -> ApiResult<Json<Value>> {
+    let identity = require_catalog_write_identity(&state, &headers)?;
+    check_api_rate(&state, &headers, identity.as_ref())?;
+    let count = state
+        .catalog
+        .organize(
+            identity.as_ref().map(|value| value.user.id),
+            &body.keys,
+            body.album_id,
+            body.clear_album,
+            body.folder.as_deref(),
+            body.tags.as_deref(),
+            body.filename.as_deref(),
+        )
+        .map_err(map_catalog_write_error)?;
+    Ok(Json(json!({"updated": count})))
 }
 #[derive(Debug, Default, Deserialize)]
 pub struct VariantQuery {
@@ -1018,6 +1205,20 @@ fn require_write_identity(state: &AppState, headers: &HeaderMap) -> ApiResult<Op
     }
     Ok(identity)
 }
+
+fn require_catalog_write_identity(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> ApiResult<Option<Identity>> {
+    let identity = require_write_identity(state, headers)?;
+    if identity.is_none() && !authorized(headers, &state.config) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "整理操作未开放匿名访问，请提供 X-Upload-Token",
+        ));
+    }
+    Ok(identity)
+}
 fn safe_filename(name: &str) -> String {
     let result: String = name
         .chars()
@@ -1051,6 +1252,45 @@ fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KB", bytes as f64 / 1024.0)
     }
 }
+
+fn catalog_failure(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
+    error!(%error, "catalog operation failed");
+    api_error(StatusCode::INTERNAL_SERVER_ERROR, "元数据存储暂不可用")
+}
+
+fn map_catalog_write_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
+    let message = error.to_string();
+    if message.contains("不能为空")
+        || message.contains("无效")
+        || message.contains("不存在")
+        || message.contains("不能同时")
+        || message.contains("批量改名")
+    {
+        api_error(StatusCode::BAD_REQUEST, message)
+    } else if message.contains("UNIQUE") || message.contains("constraint") {
+        api_error(StatusCode::CONFLICT, "名称已存在")
+    } else {
+        catalog_failure(message)
+    }
+}
+
+fn catalog_item(item: CatalogMedia) -> ImageItem {
+    ImageItem {
+        key: item.key,
+        size: item.size,
+        uploaded_at: item.uploaded_at,
+        content_type: item.content_type,
+        width: item.width,
+        height: item.height,
+        filename: Some(item.filename),
+        album_id: item.album_id,
+        album: item.album,
+        folder: item.folder,
+        tags: item.tags,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1102,6 +1342,16 @@ mod tests {
         assert!(decode_cursor(Some(&cursor), "other", "largest", 40).is_err());
         assert!(decode_cursor(Some(&cursor), "holiday", "largest", 20).is_err());
         assert!(decode_cursor(Some("broken"), "holiday", "largest", 40).is_err());
+        let filtered =
+            "q=holiday\u{1f}album=Some(7)\u{1f}tag=Some(海边)\u{1f}folder=Some(2026/trip)";
+        let filtered_cursor = encode_cursor(&item, filtered, "newest", 40);
+        assert!(decode_cursor(
+            Some(&filtered_cursor),
+            "q=holiday\u{1f}album=Some(8)\u{1f}tag=Some(海边)\u{1f}folder=Some(2026/trip)",
+            "newest",
+            40,
+        )
+        .is_err());
     }
     #[test]
     fn sha256_digest_is_stable() {

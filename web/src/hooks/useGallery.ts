@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { deleteImages, listImages } from '../api'
 import type { ImageItem, SortMode } from '../types'
+export type GalleryFilters = { query: string; sort: SortMode; album?: number; tag?: string; folder?: string }
 export function useGallery(notify: (message: string, kind?: 'error'|'ok') => void) {
   const [items, setItems] = useState<ImageItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -8,13 +9,13 @@ export function useGallery(notify: (message: string, kind?: 'error'|'ok') => voi
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [error, setError] = useState('')
   const generation = useRef(0)
-  const load = useCallback(async (query = '', sort: SortMode = 'newest') => {
+  const load = useCallback(async (filters: GalleryFilters) => {
     const currentGeneration = ++generation.current
     setLoading(true)
     setLoadingMore(false)
     setNextCursor(null)
     try {
-      const page = await listImages({ query, sort })
+      const page = await listImages(filters)
       if (currentGeneration !== generation.current) return
       setItems(page.items)
       setNextCursor(page.next_cursor ?? null)
@@ -27,12 +28,12 @@ export function useGallery(notify: (message: string, kind?: 'error'|'ok') => voi
       if (currentGeneration === generation.current) setLoading(false)
     }
   }, [])
-  const loadMore = useCallback(async (query = '', sort: SortMode = 'newest') => {
+  const loadMore = useCallback(async (filters: GalleryFilters) => {
     if (!nextCursor || loadingMore) return
     const currentGeneration = generation.current
     setLoadingMore(true)
     try {
-      const page = await listImages({ query, sort, cursor: nextCursor })
+      const page = await listImages({ ...filters, cursor: nextCursor })
       if (currentGeneration !== generation.current) return
       setItems(current => [...current, ...page.items])
       setNextCursor(page.next_cursor ?? null)

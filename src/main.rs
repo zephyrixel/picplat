@@ -1,4 +1,5 @@
 mod auth;
+mod catalog;
 mod config;
 mod error;
 mod links;
@@ -48,6 +49,7 @@ async fn main() -> anyhow::Result<()> {
         .map(stats::AccessStats::open)
         .transpose()?
         .map(Arc::new);
+    let catalog = Arc::new(catalog::CatalogStore::open(&config.catalog_db_path)?);
     let storage = storage::Storage::from_config(config.clone()).await;
     let auth = auth::AuthStore::open(&config)?.map(Arc::new);
     let app_state = AppState {
@@ -56,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
         metrics: Arc::new(metrics::AppMetrics::new()),
         auth,
         stats,
+        catalog,
         purge,
     };
     let addr = format!("{}:{}", config.host, config.port);
@@ -113,6 +116,12 @@ fn router(app_state: AppState) -> Router {
         .route("/metrics", get(metrics_endpoint))
         .route("/api/upload", post(upload))
         .route("/api/images", get(list_images).delete(delete_images))
+        .route("/api/images/metadata", axum::routing::patch(routes::organize_images))
+        .route("/api/library", get(routes::library))
+        .route("/api/albums", post(routes::create_album))
+        .route("/api/albums/:id", delete(routes::delete_album))
+        .route("/api/tags", post(routes::create_tag))
+        .route("/api/tags/:id", delete(routes::delete_tag))
         .route("/api/images/sign", post(sign_link))
         .route("/api/stats", get(access_stats))
         .fallback_service(
