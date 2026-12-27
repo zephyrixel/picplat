@@ -4,7 +4,11 @@ mod routes;
 mod storage;
 
 use axum::{
+    body::Body,
     extract::DefaultBodyLimit,
+    http::{header, Request},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
     Router,
 };
@@ -35,10 +39,35 @@ async fn main() -> anyhow::Result<()> {
             ServeDir::new(PathBuf::from("web/dist")).append_index_html_on_directories(true),
         )
         .layer(DefaultBodyLimit::max(max_body))
+        .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
         .with_state(AppState { config, storage });
     let listener = TcpListener::bind(&addr).await?;
     info!(address = %addr, "picplat server listening");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+async fn security_headers(request: Request<Body>, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        axum::http::HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        axum::http::HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static(
+            "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self'",
+        ),
+    );
+    response
 }

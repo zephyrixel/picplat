@@ -15,7 +15,14 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10485760}
+      THUMBNAIL_MAX_DIMENSION: ${THUMBNAIL_MAX_DIMENSION:-640}
       ALLOW_NON_IMAGE: ${ALLOW_NON_IMAGE:-false}
       ALLOW_ANONYMOUS_UPLOAD: ${ALLOW_ANONYMOUS_UPLOAD:-true}
       UPLOAD_TOKEN: ${UPLOAD_TOKEN:-}
       RUST_LOG: ${RUST_LOG:-info}
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

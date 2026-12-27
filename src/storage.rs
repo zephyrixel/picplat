@@ -93,6 +93,7 @@ impl Storage {
             .key(key)
             .body(ByteStream::from(bytes))
             .content_type(content_type);
+        request = request.cache_control("public, max-age=31536000, immutable");
         if let Some((width, height)) = dimensions {
             request = request
                 .metadata("width", width.to_string())
@@ -102,6 +103,21 @@ impl Storage {
             error!(error = %e, key, "S3 upload failed");
             api_error(StatusCode::BAD_GATEWAY, "对象存储上传失败，请检查 S3 配置")
         })?;
+        Ok(())
+    }
+    pub async fn delete(&self, key: &str) -> ApiResult<()> {
+        let client = self.require_client("S3 未配置，删除功能暂不可用")?;
+        let bucket = self.bucket()?;
+        client
+            .delete_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|e| {
+                error!(error = %e, key, "S3 delete failed");
+                api_error(StatusCode::BAD_GATEWAY, "对象删除失败")
+            })?;
         Ok(())
     }
 }

@@ -1,2 +1,2 @@
 import { Toaster } from 'sonner'
-export function ToastHost() { return <Toaster position="bottom-center" theme="dark" richColors closeButton /> }
+export function ToastHost({ dark }: { dark: boolean }) { return <Toaster position="bottom-center" theme={dark ? 'dark' : 'light'} richColors closeButton /> }

@@ -11,6 +11,8 @@ Picplat 是一个由 Rust 单二进制托管的现代中文图床。前端采用
 - 图库列表直接使用 S3 `ListObjectsV2`，优点是无额外数据库，部署简单。代价是超大桶需要分页和索引服务，当前接口单次读取最多 1000 项。
 - Rust 后端托管 `web/dist`，部署时只需要一个 Rust 二进制和构建产物目录。
 
+上传图片会额外生成最长边默认为 640px 的 WebP 缩略图。缩略图不携带原图元数据，图库优先加载缩略图，原图直链仍保持原始格式。原图和缩略图都使用 UUID 路径并设置一年 immutable 缓存，删除原图时会同步删除缩略图。
+
 ## 本地开发
 
 需要 Bun 和 Rust 工具链。
@@ -42,7 +44,8 @@ cargo build --release
 3. 设置 `.env` 中的 `S3_BUCKET`、`S3_REGION`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`。
 4. 使用 MinIO、R2 或其他兼容服务时设置 `S3_ENDPOINT`，并按需设置 `S3_PUBLIC_BASE_URL`。
 5. 若希望稳定链接使用独立域名，设置 `PUBLIC_BASE_URL`。它会生成 `${PUBLIC_BASE_URL}/i/{key}`。
-6. 设置 `MAX_UPLOAD_BYTES`、`ALLOW_NON_IMAGE`、`ALLOW_ANONYMOUS_UPLOAD`。关闭匿名上传后，通过 `X-Upload-Token` 请求头传入 `UPLOAD_TOKEN`。
+6. 按需设置 `MAX_UPLOAD_BYTES` 和 `THUMBNAIL_MAX_DIMENSION`。后者有效范围为 64 到 2048。
+7. 设置 `ALLOW_NON_IMAGE`、`ALLOW_ANONYMOUS_UPLOAD`。关闭匿名上传后，通过 `X-Upload-Token` 请求头传入 `UPLOAD_TOKEN`。
 
 示例变量只在 `.env.example` 中提供变量名和空值，项目源码、测试、日志和文档不包含任何凭据。
 
@@ -63,9 +66,12 @@ docker compose up --build
 ```bash
 bun install
 bun run build
+bunx tsc --noEmit
 cargo fmt -- --check
 cargo check
 cargo test
 ```
 
-当前取舍是图库列表直接读取 S3，未引入数据库索引。大规模对象桶、用户系统、图像缩略图和 CDN 缓存刷新需要后续按部署规模补充。
+健康检查会返回版本、存储模式、上传大小限制和缩略图配置。服务统一附加内容类型嗅探保护、CSP、Referrer-Policy 和 Permissions-Policy 响应头。
+
+当前取舍是图库列表直接读取 S3，未引入数据库索引。大规模对象桶需要后续接入游标分页和索引服务。更完整的产品演进记录在 `ROADMAP.md`。

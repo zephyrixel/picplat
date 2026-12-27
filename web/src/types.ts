@@ -4,6 +4,7 @@ export type ImageItem = {
   size: number
   uploaded_at: string
   content_type?: string
+  thumbnail_url?: string
   width?: number
   height?: number
 }
