@@ -4,16 +4,18 @@ Picplat 是一个由 Rust 单二进制托管的现代中文图床。前端采用
 
 ## 架构说明
 
-- `web/src` 是 React 前端。API 调用集中在 `api.ts`，纯函数在 `utils.ts`，上传、图库、主题状态位于 `hooks/`，布局、图库卡片、上传队列、复制菜单和 Lightbox 位于 `components/`。
+- `web/src` 是 React 前端。API 调用集中在 `api.ts`，纯函数在 `utils.ts`，上传、图库、主题状态位于 `hooks/`，布局、图库卡片、上传队列、复制菜单和 Lightbox 位于 `components/`。失败上传文件使用浏览器 IndexedDB 保存。
 - `src/config.rs` 读取并校验环境配置。
 - `src/storage.rs` 封装 AWS SDK S3 客户端、上传和公开链接规则。
-- `src/routes.rs` 提供健康检查、上传、图库列表、删除和 `/i/{key}` 稳定直链。
+- `src/routes.rs` 提供健康检查、上传、图库列表、删除、`/i/{key}` 稳定直链和 `/v/{key}` 图片变体。
 - 图库列表使用 S3 `ListObjectsV2` 的 continuation token 扫描对象，并通过不透明游标返回服务端分页。排序模式会先完成全量扫描，再使用带键名兜底的稳定排序，避免“加载更多”时跨页重复或漏项。
 - SHA-256 索引对象位于 `_index/sha256/` 私有前缀。上传前通过 S3 `HEAD` 查找已有对象，命中时直接返回原对象信息。原图元数据保存哈希、大小、时间和尺寸，删除时会尝试同步清理索引。
 - `/metrics` 提供 Prometheus 文本格式的请求计数和耗时直方图。每个响应包含 `X-Request-ID`，服务端使用 JSON 格式记录请求完成事件。
 - Rust 后端托管 `web/dist`，部署时只需要一个 Rust 二进制和构建产物目录。
 
 上传图片会额外生成最长边默认为 640px 的 WebP 缩略图。缩略图不携带原图元数据，图库优先加载缩略图，原图直链仍保持原始格式。原图和缩略图都使用 UUID 路径并设置一年 immutable 缓存，删除原图时会同步删除缩略图。
+
+图片变体使用 `/v/{key}`，默认生成 WebP，也可以通过 `w`、`h`、`q` 和 `f` 指定最大宽高、质量和格式，例如 `/v/2026/12/27/id-photo.png?w=1200&h=900&q=80&f=webp`。`f` 支持 `webp`、`jpeg` 和 `png`，宽高上限为 4096，输出像素上限为约 1677 万，质量范围为 1 到 100。变体会按原图键和规范化参数缓存到 `_variants/` 并使用一年 immutable 缓存。`/i/{key}` 仍是原图直链，也兼容附加这些参数，`thumbnail_url` 继续指向上传时生成的固定缩略图。
 
 ## 本地开发
 
@@ -26,7 +28,7 @@ bun run dev
 cargo run
 ```
 
-开发前端默认运行在 `http://localhost:5173`，Vite 会代理 `/api` 与 `/i` 到 `http://localhost:3000`。没有配置 S3 时，后端仍会启动，`GET /api/health` 返回 `storage_configured: false`，图库和上传接口会返回清晰的 503 JSON 错误。
+开发前端默认运行在 `http://localhost:5173`，Vite 会代理 `/api`、`/i` 和 `/v` 到 `http://localhost:3000`。没有配置 S3 时，后端仍会启动，`GET /api/health` 返回 `storage_configured: false`，图库和上传接口会返回清晰的 503 JSON 错误。
 
 ## 构建与运行
 
@@ -61,7 +63,7 @@ docker compose up --build
 
 ## 功能
 
-拖拽、点击选择、剪贴板粘贴、多文件队列上传，进度、失败重试、图片类型校验和大小限制。图库支持搜索、排序、瀑布流、详情预览、删除和批量删除。详情页支持直链、Markdown、HTML `img`、BBCode 复制，并提供深色/浅色模式、响应式布局、键盘可达按钮和 toast 反馈。
+拖拽、点击选择、剪贴板粘贴、多文件队列上传，最多同时上传 3 个任务，支持进度、取消、失败重试和失败队列持久化。失败项与文件内容保存在浏览器 IndexedDB，刷新页面后仍可重试。图片类型校验和大小限制仍由前后端共同执行。图库支持搜索、排序、瀑布流、详情预览、删除和批量删除。详情页支持直链、WebP 变体、Markdown、HTML `img`、BBCode 复制，并提供深色/浅色模式、响应式布局、键盘可达按钮和 toast 反馈。
 
 ## 验证
 

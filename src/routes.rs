@@ -12,8 +12,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
-use image::GenericImageView;
-use image::{DynamicImage, ImageFormat};
+use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder, ImageFormat};
 use mime_guess::MimeGuess;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -42,6 +41,8 @@ pub struct ImageItem {
     pub width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant_url: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 pub struct ImageQuery {
@@ -194,6 +195,7 @@ pub async fn upload(
             thumbnail_url: Some(state.storage.public_link(&thumbnail_key(&existing.key))),
             width: existing.width,
             height: existing.height,
+            variant_url: Some(state.storage.variant_link(&existing.key)),
         }));
     }
     let key = format!(
@@ -251,6 +253,7 @@ pub async fn upload(
             .map(|key| state.storage.public_link(key)),
         width: dimensions.map(|(width, _)| width),
         height: dimensions.map(|(_, height)| height),
+        variant_url: Some(state.storage.variant_link(&key)),
     }))
 }
 pub async fn list_images(
@@ -289,6 +292,7 @@ pub async fn list_images(
             thumbnail_url: Some(state.storage.public_link(&thumbnail_key(&key))),
             width: None,
             height: None,
+            variant_url: Some(state.storage.variant_link(&key)),
         });
     }
     sort_items(&mut items, sort);
@@ -470,6 +474,13 @@ pub async fn delete_images(
                 error!(key, "thumbnail delete failed after original deletion");
             }
         }
+        if let Err(error) = state.storage.delete_variants(key).await {
+            error!(
+                key,
+                ?error,
+                "variant cache delete failed after original deletion"
+            );
+        }
         if let Some(digest) = digest {
             if let Err(error) = state.storage.delete_sha256_index(&digest).await {
                 error!(key, digest = %digest, ?error, "SHA-256 index delete failed after original deletion");
@@ -482,17 +493,268 @@ pub async fn delete_images(
 pub async fn direct_link(
     State(state): State<AppState>,
     Path(key): Path<String>,
+    Query(query): Query<VariantQuery>,
 ) -> ApiResult<Response> {
     if !valid_object_key(&key) {
         return Err(api_error(StatusCode::BAD_REQUEST, "非法对象键"));
     }
+    if let Some(spec) = query.to_spec(false)? {
+        return variant_redirect(state, key, spec).await;
+    }
     state.storage.require_client("S3 未配置，直链暂不可用")?;
-    let mut response = Redirect::temporary(&state.storage.object_url(&key)).into_response();
+    Ok(cached_redirect(&state.storage.object_url(&key)))
+}
+
+pub async fn image_variant(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    Query(query): Query<VariantQuery>,
+) -> ApiResult<Response> {
+    if !valid_object_key(&key) || private_object_key(&key) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "非法对象键"));
+    }
+    let spec = query
+        .to_spec(true)?
+        .expect("default variant parameters always produce a specification");
+    variant_redirect(state, key, spec).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct VariantQuery {
+    #[serde(alias = "width", alias = "max_width")]
+    pub w: Option<String>,
+    #[serde(alias = "height", alias = "max_height")]
+    pub h: Option<String>,
+    #[serde(alias = "quality")]
+    pub q: Option<String>,
+    #[serde(alias = "format")]
+    pub f: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum VariantFormat {
+    Webp,
+    Jpeg,
+    Png,
+}
+
+impl VariantFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Webp => "webp",
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+        }
+    }
+
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Webp => "image/webp",
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct VariantSpec {
+    width: Option<u32>,
+    height: Option<u32>,
+    quality: u8,
+    format: VariantFormat,
+}
+
+const DEFAULT_VARIANT_QUALITY: u8 = 82;
+const MAX_VARIANT_DIMENSION: u32 = 4096;
+const MAX_VARIANT_PIXELS: u64 = 16_777_216;
+
+impl VariantQuery {
+    fn to_spec(&self, default_when_empty: bool) -> ApiResult<Option<VariantSpec>> {
+        let has_parameters =
+            self.w.is_some() || self.h.is_some() || self.q.is_some() || self.f.is_some();
+        if !has_parameters && !default_when_empty {
+            return Ok(None);
+        }
+        let width = parse_variant_dimension(self.w.as_deref(), "w")?;
+        let height = parse_variant_dimension(self.h.as_deref(), "h")?;
+        if let (Some(width), Some(height)) = (width, height) {
+            if u64::from(width) * u64::from(height) > MAX_VARIANT_PIXELS {
+                return Err(api_error(StatusCode::BAD_REQUEST, "变体尺寸过大"));
+            }
+        }
+        let quality = self
+            .q
+            .as_deref()
+            .map(|value| {
+                value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|value| (1..=100).contains(value))
+                    .ok_or_else(|| {
+                        api_error(StatusCode::BAD_REQUEST, "质量 q 必须是 1 到 100 之间的整数")
+                    })
+            })
+            .transpose()?
+            .unwrap_or(DEFAULT_VARIANT_QUALITY);
+        let format = match self
+            .f
+            .as_deref()
+            .unwrap_or("webp")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "webp" => VariantFormat::Webp,
+            "jpg" | "jpeg" => VariantFormat::Jpeg,
+            "png" => VariantFormat::Png,
+            _ => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "格式 f 只支持 webp、jpeg 或 png",
+                ))
+            }
+        };
+        Ok(Some(VariantSpec {
+            width,
+            height,
+            quality,
+            format,
+        }))
+    }
+}
+
+fn parse_variant_dimension(value: Option<&str>, name: &str) -> ApiResult<Option<u32>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let parsed = value
+        .parse::<u32>()
+        .ok()
+        .filter(|value| (1..=MAX_VARIANT_DIMENSION).contains(value));
+    parsed.map(Some).ok_or_else(|| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            format!("尺寸 {name} 必须是 1 到 {MAX_VARIANT_DIMENSION} 之间的整数"),
+        )
+    })
+}
+
+async fn variant_redirect(state: AppState, key: String, spec: VariantSpec) -> ApiResult<Response> {
+    if private_object_key(&key) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "图片变体不能读取内部对象",
+        ));
+    }
+    state
+        .storage
+        .require_client("S3 未配置，图片变体暂不可用")?;
+    let cache_key = variant_key(&key, spec);
+    if !state.storage.object_exists(&cache_key).await {
+        let source = state.storage.get_object(&key).await?;
+        let encoded = tokio::task::spawn_blocking(move || encode_variant(&source, spec))
+            .await
+            .map_err(|error| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("生成图片变体失败: {error}"),
+                )
+            })?
+            .map_err(|error| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, error))?;
+        state
+            .storage
+            .put(&cache_key, encoded, spec.format.content_type(), None)
+            .await?;
+    }
+    Ok(cached_redirect(&state.storage.object_url(&cache_key)))
+}
+
+fn cached_redirect(url: &str) -> Response {
+    let mut response = Redirect::temporary(url).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000, immutable"),
     );
-    Ok(response)
+    response
+}
+
+fn variant_key(key: &str, spec: VariantSpec) -> String {
+    format!(
+        "_variants/{}/{}x{}-q{}.{ext}",
+        sha256_digest(key.as_bytes()),
+        spec.width.unwrap_or(0),
+        spec.height.unwrap_or(0),
+        spec.quality,
+        ext = spec.format.extension()
+    )
+}
+
+fn private_object_key(key: &str) -> bool {
+    ["_thumbs/", "_index/", "_variants/"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+fn encode_variant(source: &[u8], spec: VariantSpec) -> Result<Vec<u8>, String> {
+    let image = image::load_from_memory(source).map_err(|_| "原图不是有效图片".to_owned())?;
+    let image = resize_variant(image, spec.width, spec.height);
+    let (width, height) = image.dimensions();
+    let mut output = Cursor::new(Vec::new());
+    match spec.format {
+        VariantFormat::Webp => {
+            let rgba = image.to_rgba8();
+            let mut encoder = image_webp::WebPEncoder::new(&mut output);
+            let mut params = image_webp::EncoderParams::default();
+            params.use_lossy = true;
+            params.lossy_quality = spec.quality;
+            encoder.set_params(params);
+            encoder
+                .encode(rgba.as_raw(), width, height, image_webp::ColorType::Rgba8)
+                .map_err(|error| format!("WebP 编码失败: {error}"))?;
+        }
+        VariantFormat::Jpeg => {
+            let rgb = image.to_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, spec.quality)
+                .write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
+                .map_err(|error| format!("JPEG 编码失败: {error}"))?;
+        }
+        VariantFormat::Png => {
+            let rgba = image.to_rgba8();
+            let compression = if spec.quality >= 80 {
+                image::codecs::png::CompressionType::Best
+            } else if spec.quality <= 35 {
+                image::codecs::png::CompressionType::Fast
+            } else {
+                image::codecs::png::CompressionType::Default
+            };
+            image::codecs::png::PngEncoder::new_with_quality(
+                &mut output,
+                compression,
+                image::codecs::png::FilterType::Adaptive,
+            )
+            .write_image(rgba.as_raw(), width, height, ExtendedColorType::Rgba8)
+            .map_err(|error| format!("PNG 编码失败: {error}"))?;
+        }
+    }
+    Ok(output.into_inner())
+}
+
+fn resize_variant(image: DynamicImage, width: Option<u32>, height: Option<u32>) -> DynamicImage {
+    let (source_width, source_height) = image.dimensions();
+    let max_width = width.unwrap_or(source_width).min(source_width);
+    let max_height = height.unwrap_or(source_height).min(source_height);
+    let scale = (f64::from(max_width) / f64::from(source_width))
+        .min(f64::from(max_height) / f64::from(source_height))
+        .min(1.0);
+    if scale >= 1.0 {
+        return image;
+    }
+    let target_width = (f64::from(source_width) * scale).round().max(1.0) as u32;
+    let target_height = (f64::from(source_height) * scale).round().max(1.0) as u32;
+    image.resize(
+        target_width,
+        target_height,
+        image::imageops::FilterType::Lanczos3,
+    )
 }
 fn thumbnail_key(key: &str) -> String {
     format!("_thumbs/{key}.webp")
@@ -604,6 +866,7 @@ mod tests {
             thumbnail_url: None,
             width: None,
             height: None,
+            variant_url: None,
         };
         let cursor = encode_cursor(&item, "holiday", "largest", 40);
         let boundary = decode_cursor(Some(&cursor), "holiday", "largest", 40)
@@ -633,6 +896,7 @@ mod tests {
                 thumbnail_url: None,
                 width: None,
                 height: None,
+                variant_url: None,
             },
             ImageItem {
                 key: "a.png".into(),
@@ -643,6 +907,7 @@ mod tests {
                 thumbnail_url: None,
                 width: None,
                 height: None,
+                variant_url: None,
             },
         ];
         sort_items(&mut items, "largest");
@@ -661,5 +926,68 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["b.png", "a.png"]
         );
+    }
+
+    #[test]
+    fn variant_parameters_are_bounded_and_default_to_webp() {
+        let query = VariantQuery {
+            w: Some("1200".into()),
+            h: Some("900".into()),
+            q: Some("80".into()),
+            f: None,
+        };
+        let spec = query.to_spec(false).unwrap().unwrap();
+        assert_eq!(spec.format, VariantFormat::Webp);
+        assert_eq!(spec.quality, 80);
+        assert!(VariantQuery {
+            w: Some("4097".into()),
+            ..Default::default()
+        }
+        .to_spec(false)
+        .is_err());
+        assert!(VariantQuery {
+            w: Some("4096".into()),
+            h: Some("4096".into()),
+            ..Default::default()
+        }
+        .to_spec(false)
+        .is_ok());
+        assert!(VariantQuery {
+            w: Some("4096".into()),
+            h: Some("4095".into()),
+            ..Default::default()
+        }
+        .to_spec(false)
+        .is_ok());
+        assert!(VariantQuery {
+            f: Some("avif".into()),
+            ..Default::default()
+        }
+        .to_spec(false)
+        .is_err());
+    }
+
+    #[test]
+    fn variants_resize_without_upscaling_and_encode_webp() {
+        let source = DynamicImage::new_rgb8(800, 400);
+        let mut source_bytes = Cursor::new(Vec::new());
+        source
+            .write_to(&mut source_bytes, ImageFormat::Png)
+            .expect("source should encode");
+        let bytes = encode_variant(
+            source_bytes.get_ref(),
+            VariantSpec {
+                width: Some(120),
+                height: Some(120),
+                quality: 80,
+                format: VariantFormat::Webp,
+            },
+        )
+        .expect("variant should encode");
+        let decoded = image::load_from_memory(&bytes).expect("variant should decode");
+        assert_eq!(decoded.dimensions(), (120, 60));
+        assert_eq!(image_media_type(&bytes), Some("image/webp"));
+        let unchanged = resize_variant(source.clone(), Some(1200), Some(1200));
+        assert_eq!(unchanged.dimensions(), (800, 400));
     }
 }

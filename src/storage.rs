@@ -5,6 +5,7 @@ use crate::{
 use aws_config::{BehaviorVersion, Region};
 use aws_sdk_s3::{primitives::ByteStream, Client as S3Client};
 use axum::http::StatusCode;
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 use tracing::{debug, error, info};
 
@@ -63,6 +64,14 @@ impl Storage {
     }
     pub fn public_link(&self, key: &str) -> String {
         let path = format!("/i/{key}");
+        self.config
+            .public_base_url
+            .as_ref()
+            .map(|base| format!("{}{}", base.trim_end_matches('/'), path))
+            .unwrap_or(path)
+    }
+    pub fn variant_link(&self, key: &str) -> String {
+        let path = format!("/v/{key}");
         self.config
             .public_base_url
             .as_ref()
@@ -179,6 +188,44 @@ impl Storage {
             height: metadata_value(&metadata, "height").and_then(|value| value.parse().ok()),
         }))
     }
+    pub async fn object_exists(&self, key: &str) -> bool {
+        let Some(client) = self.client.as_ref() else {
+            return false;
+        };
+        let Some(bucket) = self.config.bucket.as_deref() else {
+            return false;
+        };
+        client
+            .head_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .is_ok()
+    }
+    pub async fn get_object(&self, key: &str) -> ApiResult<Vec<u8>> {
+        let client = self.require_client("S3 未配置，图片变体暂不可用")?;
+        let bucket = self.bucket()?;
+        let response = client
+            .get_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|error| {
+                error!(error = %error, key, "S3 object read failed");
+                api_error(StatusCode::BAD_GATEWAY, "无法读取原图，请检查 S3 配置")
+            })?;
+        response
+            .body
+            .collect()
+            .await
+            .map(|body| body.into_bytes().to_vec())
+            .map_err(|error| {
+                error!(error = %error, key, "S3 object stream failed");
+                api_error(StatusCode::BAD_GATEWAY, "读取原图失败")
+            })
+    }
     pub async fn put_sha256_index(
         &self,
         digest: &str,
@@ -226,6 +273,45 @@ impl Storage {
     pub async fn delete_sha256_index(&self, digest: &str) -> ApiResult<()> {
         self.delete(&sha256_index_key(digest)).await
     }
+    pub async fn delete_variants(&self, source_key: &str) -> ApiResult<()> {
+        let client = self.require_client("S3 未配置，删除功能暂不可用")?;
+        let bucket = self.bucket()?;
+        let prefix = format!("_variants/{}/", source_key_digest(source_key));
+        let mut continuation = None;
+        loop {
+            let mut request = client
+                .list_objects_v2()
+                .bucket(bucket)
+                .prefix(&prefix)
+                .max_keys(1000);
+            if let Some(token) = continuation.as_deref() {
+                request = request.continuation_token(token);
+            }
+            let response = request.send().await.map_err(|error| {
+                error!(error = %error, source_key, "S3 variant list failed");
+                api_error(StatusCode::BAD_GATEWAY, "图片变体缓存清理失败")
+            })?;
+            for object in response.contents.unwrap_or_default() {
+                if let Some(key) = object.key {
+                    client
+                        .delete_object()
+                        .bucket(bucket)
+                        .key(key)
+                        .send()
+                        .await
+                        .map_err(|error| {
+                            error!(error = %error, source_key, "S3 variant delete failed");
+                            api_error(StatusCode::BAD_GATEWAY, "图片变体缓存清理失败")
+                        })?;
+                }
+            }
+            continuation = response.next_continuation_token;
+            if continuation.is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
     pub async fn readiness(&self) -> Result<(), String> {
         let client = self.client.as_ref().ok_or_else(|| "S3 未配置".to_owned())?;
         let bucket = self
@@ -260,6 +346,10 @@ impl Storage {
 
 pub fn sha256_index_key(digest: &str) -> String {
     format!("_index/sha256/{digest}")
+}
+
+fn source_key_digest(key: &str) -> String {
+    format!("{:x}", Sha256::digest(key.as_bytes()))
 }
 
 fn metadata_value<'a>(metadata: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {

@@ -7,20 +7,31 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
-export function uploadFile(file: File, onProgress: (progress: number) => void): Promise<ImageItem> {
+export function uploadFile(file: File, onProgress: (progress: number) => void, signal?: AbortSignal): Promise<ImageItem> {
   return new Promise((resolve, reject) => {
     const body = new FormData()
     body.append('file', file)
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/upload')
     xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress(Math.round(event.loaded / event.total * 100)) }
+    const cleanup = () => signal?.removeEventListener('abort', abort)
+    const abort = () => xhr.abort()
     xhr.onload = () => {
+      cleanup()
       try {
         const data = JSON.parse(xhr.responseText)
         xhr.status >= 200 && xhr.status < 300 ? resolve(data as ImageItem) : reject(new Error(data.error || '上传失败'))
       } catch { reject(new Error('服务器响应无效')) }
     }
-    xhr.onerror = () => reject(new Error('网络连接失败'))
+    xhr.onerror = () => { cleanup(); reject(new Error('网络连接失败')) }
+    xhr.onabort = () => { cleanup(); reject(new DOMException('上传已取消', 'AbortError')) }
+    if (signal) {
+      if (signal.aborted) {
+        reject(new DOMException('上传已取消', 'AbortError'))
+        return
+      }
+      signal.addEventListener('abort', abort, { once: true })
+    }
     xhr.send(body)
   })
 }

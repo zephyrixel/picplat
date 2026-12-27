@@ -15,7 +15,8 @@ use axum::{
 };
 use config::AppConfig;
 use routes::{
-    delete_images, direct_link, health, list_images, metrics as metrics_endpoint, upload, AppState,
+    delete_images, direct_link, health, image_variant, list_images, metrics as metrics_endpoint,
+    upload, AppState,
 };
 use std::{path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
@@ -45,6 +46,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/upload", post(upload))
         .route("/api/images", get(list_images).delete(delete_images))
         .route("/i/*key", get(direct_link))
+        .route("/v/*key", get(image_variant))
         .fallback_service(
             ServeDir::new(PathBuf::from("web/dist")).append_index_html_on_directories(true),
         )

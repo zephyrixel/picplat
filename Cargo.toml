@@ -15,6 +15,7 @@ chrono = { version = "0.4", features = ["clock", "serde"] }
 dotenvy = "0.15"
 http = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+image-webp = "0.2.5"
 mime_guess = "2"
 prometheus = "0.13"
 serde = { version = "1", features = ["derive"] }
