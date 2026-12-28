@@ -30,8 +30,9 @@ cargo run --locked
 
 | 对象 | 用途 |
 | --- | --- |
-| `blobs` | 以存储字节的 SHA-256 为主键。记录不透明对象键、字节数、实际 MIME、宽和高。`_blobs/<sha256>.<ext>` 的后缀由内容决定。 |
-| `media` | 每次上传独立生成 UUID，引用 `blob_id`。分别保存 `display_name`、`visibility`、标签、管理令牌哈希、创建时间、审核状态和可选旧链接映射。 |
+| `blobs` | 按存储字节的 SHA-256 去重。记录不透明对象键、字节数、实际 MIME、媒体类型、时长和尺寸。`_blobs/<sha256>.<ext>` 的后缀由内容决定。 |
+| `media` | 每次上传独立生成 UUID，通过 `blob_id` 引用 `blobs.seq`。保存显示名、可见性、管理令牌哈希、创建时间、审核状态和可选旧链接映射。 |
+| `tags`、`media_tags` | 标签字典及按媒体和位置排列的关联表。`media_tags.media_id` 引用 `media.seq`，`reports.media_id` 仍使用对外 UUID。 |
 | `_media/<id>.json` | 每条 media 一份私有恢复清单，包含 blob 描述、用户元数据和令牌哈希。`x-amz-meta-display-name` 使用 UTF-8 的 Base64URL 无填充编码，改名时同步更新。 |
 | `_thumbs/`、`_variants/` | 按 blob 生成并共享的 WebP 缩略图和参数化变体。转码任务也使用 blob 的存储键。 |
 | `reports`、`multipart_sessions` | SQLite 中的举报记录和未完成分片会话。不会随 S3 清单恢复。 |
@@ -137,12 +138,49 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 
 ## 从旧版升级及恢复
 
-停写并备份原桶和 SQLite 后再切换。首次启动需要列举专用桶、读取旧图并写入新的 blob 和清单，请预留时间、带宽和额外容量。旧分片会话需要重新发起。
+### 已经有 `blobs` 和 `media` 表的站点
 
-- `src/catalog/migration.rs` 暂存旧表。优先保留旧库中的手动改名、标签、原时间和审核状态。旧名等于键尾时仅在迁移阶段解析一次 `UUID-文件名`，旧版已经丢弃的字符无法恢复。旧附件以下载方式兼容。
-- 历史记录默认 `unlisted`，没有可追溯的管理令牌。旧 `/i/{key}` 与 `/v/{key}` 通过别名解析到同一 media，仍受审核和下架检查。旧对象留作回滚备份，可能含 EXIF，请保持私有，核验迁移后另行管理归档。
-- 导入完成后写入 `_media/.initialized`，清理旧目录表并标记 SQLite 版本。中断后重启可继续。日常列表只查 SQLite，无需扫描 S3，后续手动向桶写入图片不会自动发布。
-- 重建时停服、备份并指定一个全新的 `CATALOG_DB_PATH`，使用原桶启动。服务从 `_media/` 恢复 ID、显示名、可见性、标签、令牌哈希、审核状态和旧链接。保留初始化标记，避免重新导入已下架的旧对象。举报、分片会话、统计和转码队列需单独备份。
+**目录 v3 是单向升级。** 媒体 ID、管理令牌、HTTP API 和 S3 清单格式保持不变。旧程序和直接查询 `media.tags`、用十六进制文本关联 `media.blob_id` 的脚本不兼容。v3 用整数关联表，按上传顺序保存标签，两种哈希在库内各占 32 字节。只读查询可以使用 `media_details` 视图，避免导出其中的管理令牌哈希。
+
+1. 停止所有 Picplat 进程和写入，备份同一时间点的专用桶、目录库、转码队列和已启用的统计库。下面以默认目录和 SQLite 命令行为例。按实际配置修改路径，保管好备份。不要单独复制带有未合并 WAL 的主文件。
+2. 保留原来的 `CATALOG_DB_PATH` 和 S3 配置，启动**一个**新版进程。表、有效举报、标签和搜索索引在一个事务中迁移。未启用自动回收的旧库还要执行一次 `VACUUM`，需要为新旧表、WAL 和临时副本预留磁盘空间。首次启动会比日常启动慢。表迁移失败会回滚，若后续空间整理中断，处理磁盘问题后重启会重试。
+3. 对照备份检查媒体数、几个旧链接和回执，确认能编辑、搜索和继续分片上传。版本应为 `3`，`auto_vacuum` 为 `2`，完整性检查返回 `ok`，外键检查无结果。完整性检查会读全库，宜在维护窗口执行。
+4. 如需回退，停服并恢复配套的旧库、桶快照及旧程序。不要直接降低 `user_version`。如果升级后已经接收写入，回滚前先保存这些变更。
+
+```sh
+# 停服后备份，目录名不要复用
+backup="picplat-backup-$(date +%Y%m%d-%H%M%S)"
+mkdir -m 700 "$backup" || exit 1
+for db in data/picplat-catalog.sqlite data/picplat-transcode.sqlite data/picplat-stats.sqlite; do
+  if test -f "$db"; then
+    sqlite3 -readonly "$db" ".backup '$backup/$(basename "$db")'" || exit 1
+  fi
+done
+sqlite3 -readonly "$backup/picplat-catalog.sqlite" 'SELECT count(*) FROM media;'
+
+# 新版启动后核验
+sqlite3 -readonly data/picplat-catalog.sqlite \
+  'PRAGMA user_version; PRAGMA auto_vacuum; PRAGMA integrity_check; PRAGMA foreign_key_check; SELECT count(*) FROM media;'
+```
+
+- 已完成初始化的 v1 目录直接本地升级。图片专用旧表会补齐媒体类型和时长。v2 试验版没有保存标签位置，升级时按旧标签 ID 排列。该版本的初始化状态不确定，首次连接 S3 时会核对清单。
+- 本地表版本与 S3 导入完成标记分开记录。未配置 S3 时可以先升级表，配置后再完成导入。导入完成后，日常重启不会逐条读取清单。直接向桶里添加对象不会自动发布。
+- 应用使用随 Rust 依赖编译的 SQLite。手工检查 v3 建议使用启用 FTS5 的 SQLite 3.43 或更高版本。请通过 API 改动数据，以便同时维护搜索索引和 S3 恢复清单。
+
+### 更早的对象键目录与重建
+
+- 只有 `media.key` 的早期版本会暂存旧目录，首次启动需列举专用桶、读取旧图并写入新的 blob 和清单。预留带宽与额外桶容量，旧分片需重新发起。优先保留手动改名、标签、时间和审核状态，旧名等于键尾时只解析一次 `UUID-文件名`。历史附件以下载方式兼容。
+- 这些历史记录默认为 `unlisted`，没有管理令牌。旧 `/i/{key}` 和 `/v/{key}` 别名仍受审核和下架检查。旧对象留作回滚备份，可能含 EXIF，请保持私有。导入写入 `_media/.initialized` 后才清理暂存表。中断后可继续。
+- **从桶重建**时先停服、备份，将 `CATALOG_DB_PATH` 指向全新文件，用原桶启动。保留 `_media/.initialized`，避免重新导入已下架的历史对象。清单可恢复 ID、显示名、可见性、标签、令牌哈希、审核状态和旧链接。举报及分片会话仅保存在原目录库，统计和转码队列使用各自的数据库。
+
+### 性能、保留策略和空间回收
+
+- 目录使用 WAL、一个写连接和最多四个只读连接。写连接使用 `synchronous=NORMAL`，断电或系统崩溃可能丢失最近已提交的事务。SQLite 与 S3 之间没有跨系统事务，请保留一致的备份。
+- 时间排序使用 `(created_at,id)` 游标，按大小排序使用文件大小索引，标签精确匹配区分大小写。公开且通过审核的记录才进入 FTS5 三元组索引。`q` 沿用 SQLite 的 ASCII 大小写折叠和字面子串语义，少于三个字符时可能扫描公开目录。高频匹配优先按所选顺序读够一页。每页转码状态使用一次批量查询。
+- 删除媒体会级联清理举报和标签关联，最后一条关联消失时清理标签。升级会丢弃已删除媒体的孤立举报。仍存在的媒体保留所有举报，未设置自动过期。
+- 分片会话从创建起有效 24 小时。配置 S3 后，启动及每小时分批中止过期上传并删除临时对象，远端失败时保留本地记录重试。仍需配置桶生命周期规则，用来处理本地记录丢失等情况。
+- 启用访问统计后，按媒体累计并单独保存全站历史总数。配置 S3 并完成目录恢复后，启动及每 24 小时清理已删除媒体的统计明细，全站总数保持不变。统计和转码库的空闲页可供后续写入复用。
+- 目录启动及每小时最多增量回收 256 个空闲页，并执行被动 WAL 检查点。长时间读事务可能延迟文件缩小。用 `PRAGMA freelist_count;` 和 `PRAGMA page_size;` 查看可复用空间。大批量删除后如需立即收缩，可在备份、停服、确认磁盘余量后执行 `sqlite3 data/picplat-catalog.sqlite 'VACUUM;'`。
 
 ## 验证
 
@@ -157,3 +195,38 @@ bun run e2e
 ```
 
 Playwright 使用临时目录、独立 SQLite 和本地私有 S3 模拟器。PWA 只缓存静态应用壳，离线可选文件，联网后手动上传。失败队列保存在 IndexedDB，清空队列不会删除服务器上的 media。完整的本地历史和管理界面见 [路线图](ROADMAP.md)。
+
+### 10 万行实测
+
+在同一台 Linux 机器（4 个可用 CPU、约 8 GiB 内存）上，用 Rust release 和内置 SQLite 3.46.0 比较 `9dd8a8d` 与 v3。两次都先生成相同的紧凑 v1 文件，含 10 万条媒体、10 万个独立 blob，每条媒体 3 个标签，其中 73,846 条可公开检索。下表是 `CatalogStore::list` 和 `get` 的耗时中位数，包括 Rust 行解码。每组预热 3 次，列表每页 40 条、测 21 次，详情测 1,001 次。10 组返回内容和游标摘要均一致。
+
+| 查询 | v1（ms） | v3（ms） |
+| --- | ---: | ---: |
+| 最新首页 | 0.292 | 0.247 |
+| 第 60,000 条之后的游标页 | 6.417 | 0.256 |
+| 最大文件首页 | 135.803 | 0.322 |
+| 文件名子串 `q=aurora` | 110.206 | 0.341 |
+| 高频子串 `q=photo` | 0.287 | 0.429 |
+| 标签子串 `q=tag-0123` | 110.634 | 2.239 |
+| 两字无命中 `q=没有` | 109.421 | 36.487 |
+| 精确标签 `tag=tag-0123` | 89.743 | 0.141 |
+| 高频标签 `tag=旅行` | 0.308 | 0.294 |
+| 按 ID 读详情 | 0.024 | 0.009 |
+
+本次打开旧库并升级用时 6.60 秒。检查点后主库从 75.40 MiB 缩至 67.35 MiB（含全文索引），减少 10.7%。实际大小会随文件名、标签和公开比例变化。另在副本上删除 9 万条媒体和零引用 blob，再执行一次增量回收和检查点，文件缩小 256 页（1 MiB），剩余空闲页可继续复用。
+
+高频词的匹配量探测有额外耗时。另加 10 万条已完成的缩略图任务，以本机 HTTP 长连接测试完整响应，旧、新、新、旧各跑一轮，每个请求预热 5 次、测 101 次。`/api/media?q=photo` 的中位数从 2.00–2.22 ms 降到 1.29–1.31 ms，图库首页从 1.97–2.13 ms 降到 1.15–1.30 ms。该测试包含批量转码状态查询和 JSON 组装，未经过公网或 CDN。
+
+以下命令复现目录基准，需预留编译及临时数据库空间。旧版使用独立源码和构建目录，两个版本的 `result` 行可直接比较。
+
+```sh
+mkdir -p target
+bench=$(mktemp -d "$PWD/target/catalog-bench.XXXXXX")
+export TMPDIR="$bench"
+cargo test --locked --release catalog_benchmark -- --ignored --nocapture
+git archive 9dd8a8d Cargo.toml Cargo.lock src | tar -x -C "$bench"
+cp src/catalog/benchmark.rs src/catalog/v1.sql "$bench/src/catalog/"
+printf '\n#[cfg(test)]\n#[path = "benchmark.rs"]\nmod benchmark;\n' >> "$bench/src/catalog/search.rs"
+cargo test --locked --release --manifest-path "$bench/Cargo.toml" --target-dir "$bench/build" \
+  catalog_benchmark -- --ignored --nocapture
+```

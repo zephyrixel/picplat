@@ -47,6 +47,37 @@ impl Kind {
     }
 }
 
+/// The only moderation states accepted by the catalog schema.
+/// Keeping this as an enum prevents stringly-typed state from leaking into
+/// request handlers while retaining the existing JSON representation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModerationStatus {
+    #[default]
+    Approved,
+    Pending,
+    Rejected,
+}
+
+impl ModerationStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Pending => "pending",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "approved" => Some(Self::Approved),
+            "pending" => Some(Self::Pending),
+            "rejected" => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Blob {
     pub sha256: String,
@@ -160,7 +191,7 @@ pub struct Media {
     pub meta: Metadata,
     pub management_token_hash: Option<String>,
     pub created_at: String,
-    pub moderation_status: String,
+    pub moderation_status: ModerationStatus,
     pub legacy_key: Option<String>,
 }
 
@@ -172,7 +203,7 @@ impl Media {
             meta,
             management_token_hash: None,
             created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
-            moderation_status: "approved".into(),
+            moderation_status: ModerationStatus::Approved,
             legacy_key: None,
         }
     }
@@ -182,7 +213,7 @@ impl Media {
     }
 
     pub fn approved(&self) -> bool {
-        self.moderation_status == "approved"
+        self.moderation_status == ModerationStatus::Approved
     }
 }
 

@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     collections::HashMap,
     path::Path,
@@ -37,7 +37,7 @@ pub struct AccessStats {
 }
 
 impl AccessStats {
-    pub fn open(path: &str) -> anyhow::Result<Self> {
+    pub fn open(path: &str, catalog: Option<&str>) -> anyhow::Result<Self> {
         if let Some(dir) = Path::new(path)
             .parent()
             .filter(|dir| !dir.as_os_str().is_empty())
@@ -52,11 +52,25 @@ impl AccessStats {
                 key TEXT PRIMARY KEY,
                 direct INTEGER NOT NULL,
                 variant INTEGER NOT NULL
-             ) WITHOUT ROWID;",
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS access_total (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                direct INTEGER NOT NULL,
+                variant INTEGER NOT NULL
+             );
+             INSERT INTO access_total
+             SELECT 1,(SELECT coalesce(sum(direct),0) FROM image_access),
+                      (SELECT coalesce(sum(variant),0) FROM image_access)
+             WHERE NOT EXISTS(SELECT 1 FROM access_total);",
         )?;
+        let catalog = catalog.filter(|path| *path != ":memory:");
+        if let Some(path) = catalog {
+            db.execute("ATTACH DATABASE ? AS catalog", [path])?;
+        }
+        let prune = catalog.is_some();
         let (sender, receiver) = mpsc::sync_channel(8192);
         // The worker owns the connection. Closing all senders drains the queue on shutdown.
-        tokio::task::spawn_blocking(move || run(&mut db, receiver));
+        tokio::task::spawn_blocking(move || run(&mut db, receiver, prune));
         Ok(Self {
             sender,
             dropped: AtomicU64::new(0),
@@ -81,11 +95,25 @@ impl AccessStats {
     }
 }
 
-fn run(db: &mut Connection, receiver: Receiver<Event>) {
+fn run(db: &mut Connection, receiver: Receiver<Event>, prune: bool) {
+    let mut next_cleanup = Instant::now();
     let mut pending: HashMap<String, Counts> = HashMap::new();
     let mut hits = 0;
     let mut deadline = Instant::now() + FLUSH_INTERVAL;
     loop {
+        // Run only after catalog recovery. Late hits racing a removal and
+        // rows from previous releases are reconciled without per-hit lookups.
+        if prune && Instant::now() >= next_cleanup {
+            if let Err(error) = db.execute(
+                "DELETE FROM image_access WHERE NOT EXISTS(
+                    SELECT 1 FROM catalog.media WHERE id=image_access.key
+                 )",
+                [],
+            ) {
+                warn!(%error, "access statistics cleanup failed");
+            }
+            next_cleanup = Instant::now() + Duration::from_secs(86400);
+        }
         let event = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         let mut read = None;
         let mut closing = false;
@@ -132,18 +160,36 @@ fn flush(db: &mut Connection, pending: &HashMap<String, Counts>) -> rusqlite::Re
             "INSERT INTO image_access (key, direct, variant) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET direct=direct+excluded.direct, variant=variant+excluded.variant"
         )?;
+        let mut total = Counts::default();
         for (key, counts) in pending {
             statement.execute(params![key, counts.direct, counts.variant])?;
+            total.direct += counts.direct;
+            total.variant += counts.variant;
         }
+        transaction
+            .prepare_cached("UPDATE access_total SET direct=direct+?,variant=variant+? WHERE id=1")?
+            .execute(params![total.direct, total.variant])?;
     }
     transaction.commit()
 }
 
 fn query(db: &Connection, key: Option<&str>) -> rusqlite::Result<Counts> {
-    db.query_row(
-        "SELECT COALESCE(SUM(direct),0), COALESCE(SUM(variant),0) FROM image_access WHERE ?1 IS NULL OR key=?1",
-        [key], |row| Ok(Counts{direct:row.get(0)?,variant:row.get(1)?}),
-    )
+    let read = |row: &rusqlite::Row<'_>| {
+        Ok(Counts {
+            direct: row.get(0)?,
+            variant: row.get(1)?,
+        })
+    };
+    match key {
+        Some(key) => Ok(db
+            .prepare_cached("SELECT direct,variant FROM image_access WHERE key=?")?
+            .query_row([key], read)
+            .optional()?
+            .unwrap_or_default()),
+        None => db
+            .prepare_cached("SELECT direct,variant FROM access_total WHERE id=1")?
+            .query_row([], read),
+    }
 }
 
 #[cfg(test)]
@@ -154,7 +200,7 @@ mod tests {
     async fn batches_are_additive_durable_and_scoped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stats.sqlite");
-        let stats = AccessStats::open(path.to_str().unwrap()).unwrap();
+        let stats = AccessStats::open(path.to_str().unwrap(), None).unwrap();
         let key = "first";
         for _ in 0..600 {
             stats.record(key.into(), false);
@@ -185,5 +231,41 @@ mod tests {
         drop(stats);
         let db = Connection::open(path).unwrap();
         assert_eq!(query(&db, Some(key)).unwrap(), counts);
+    }
+
+    #[tokio::test]
+    async fn orphan_counts_roll_up_once_and_survive_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = dir.path().join("catalog.sqlite");
+        let path = dir.path().join("stats.sqlite");
+        Connection::open(&catalog)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE media(id TEXT PRIMARY KEY); INSERT INTO media VALUES('live');",
+            )
+            .unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE image_access(key TEXT PRIMARY KEY, direct INTEGER, variant INTEGER);
+             INSERT INTO image_access VALUES('live',3,1),('deleted',2,4);",
+            )
+            .unwrap();
+        for i in 0..2 {
+            let stats = AccessStats::open(path.to_str().unwrap(), catalog.to_str()).unwrap();
+            stats.record("live".into(), false);
+            assert_eq!(
+                stats.read(None).await.unwrap(),
+                Counts {
+                    direct: 6 + i,
+                    variant: 5
+                }
+            );
+            assert_eq!(stats.read(Some("live".into())).await.unwrap().direct, 4 + i);
+            assert_eq!(
+                stats.read(Some("deleted".into())).await.unwrap(),
+                Counts::default()
+            );
+        }
     }
 }

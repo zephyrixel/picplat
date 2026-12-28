@@ -247,7 +247,7 @@ test('restart finishes interrupted garbage collection without touching live medi
     ])
     const db = new DatabaseSync(site.catalog)
     db.prepare('INSERT INTO blobs(sha256,storage_key,size,content_type) VALUES(?,?,?,?)').run(
-      'unused',
+      createHash('sha256').update('unused').digest(),
       key,
       12,
       'image/png',
@@ -260,4 +260,69 @@ test('restart finishes interrupted garbage collection without touching live medi
   const db = new DatabaseSync(site.catalog, { readOnly: true })
   expect(db.prepare('SELECT count(*) AS n FROM blobs').get()?.n).toBe(1)
   db.close()
+})
+
+test('an initialized v1 catalog upgrades in place without rescanning the bucket', async ({ request, site }) => {
+  const tags = ['风景', 'Sunset', '海']
+  const { media, management_token } = await postImage(request, 'beach.png', {
+    visibility: 'public',
+    tags: JSON.stringify(tags),
+  })
+  const manifests = await site.s3!.getObjects(bucket, { prefix: '_media/', bodies: true })
+  const record = manifests.find((o) => o.key === `_media/${media.id}.json`)!
+  const { blob, management_token_hash } = JSON.parse(record.body!.toString())
+  await site.restart(async () => {
+    await rm(site.catalog)
+    const db = new DatabaseSync(site.catalog)
+    db.exec(await readFile('src/catalog/v1.sql', 'utf8'))
+    db.prepare('INSERT INTO blobs VALUES(?,?,?,?,?,?,?,?)').run(
+      blob.sha256, blob.key, blob.size, blob.content_type, blob.width, blob.height, blob.kind, blob.duration,
+    )
+    db.prepare('INSERT INTO media VALUES(?,?,?,?,?,?,?,?,NULL)').run(
+      media.id, blob.sha256, media.display_name, media.visibility, management_token_hash,
+      JSON.stringify(tags), media.created_at, 'approved',
+    )
+    db.prepare("INSERT INTO reports(media_id,reason) VALUES(?,'live'),('removed','orphan')").run(media.id)
+    db.close()
+    // This is deliberately not a manifest. Neither an initialized upgrade
+    // nor a normal restart should read it.
+    await site.s3!.putObjects(bucket, [{ key: '_media/out-of-band.json', body: 'invalid' }])
+  })
+  const path = '/api/media/' + media.id
+  const headers = { 'x-management-token': management_token }
+  expect(await (await request.get(path)).json()).toMatchObject({ id: media.id, tags })
+  expect((await (await request.get('/api/media?q=UNS&tag=海')).json()).items).toHaveLength(1)
+  expect((await request.patch(path, { headers, data: { tags: ['Night'] } })).status()).toBe(200)
+  await site.restart()
+  expect((await (await request.get('/api/media?q=Sunset')).json()).items).toHaveLength(0)
+  expect((await (await request.get('/api/media?q=night')).json()).items).toHaveLength(1)
+  const db = new DatabaseSync(site.catalog, { readOnly: true })
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+  expect(db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum).toBe(2)
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  expect(db.prepare('SELECT reason FROM reports').all()).toEqual([{ reason: 'live' }])
+  expect((await request.delete(path, { headers })).status()).toBe(204)
+  expect(db.prepare('SELECT count(*) AS n FROM reports').get()?.n).toBe(0)
+  expect(db.prepare('SELECT count(*) AS n FROM tags').get()?.n).toBe(0)
+  db.close()
+})
+
+test.describe('statistics retention', () => {
+  test.use({ mode: 'admin', settings: { ACCESS_STATS_ENABLED: 'true' } })
+
+  test('deleted media lose their counters while all-time totals survive restart', async ({ request, site }) => {
+    const { media, management_token } = await postImage(request, 'counts.png')
+    const stats = async (suffix = '') =>
+      (await request.get('/api/admin/stats' + suffix, { headers: { 'x-admin-token': site.adminToken } })).json()
+    expect((await request.get(media.url)).status()).toBe(200)
+    expect((await request.get(media.variant_url!)).status()).toBe(200)
+    const query = '?id=' + media.id
+    expect(await stats(query)).toMatchObject({ direct: 1, variant: 1, total: 2 })
+    expect(
+      (await request.delete('/api/media/' + media.id, { headers: { 'x-management-token': management_token } })).status(),
+    ).toBe(204)
+    await site.restart()
+    expect(await stats(query)).toMatchObject({ direct: 0, variant: 0, total: 0 })
+    expect(await stats()).toMatchObject({ direct: 1, variant: 1, total: 2 })
+  })
 })

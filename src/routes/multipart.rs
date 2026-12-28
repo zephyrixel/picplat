@@ -1,8 +1,9 @@
 use super::{upload, AppState};
 use crate::{
+    catalog::CatalogStore,
     error::{api_error, catalog_failure, ApiResult},
     model::{digest, Metadata, MultipartSession},
-    storage::MultipartPart,
+    storage::{MultipartPart, Storage},
 };
 use axum::{
     body::Bytes,
@@ -179,10 +180,11 @@ pub async fn complete(
         .complete_multipart_upload(&s.key, &s.remote_id, &parts)
         .await?;
     let result = state.storage.get_object(&s.key).await;
-    if state.storage.delete(&s.key).await.is_err() {
-        tracing::warn!("failed to remove temporary multipart object");
+    if state.storage.delete(&s.key).await.is_ok() {
+        state.catalog.end_session(&id).map_err(catalog_failure)?;
+    } else {
+        tracing::warn!("temporary object cleanup deferred until session expiry");
     }
-    state.catalog.end_session(&id).map_err(catalog_failure)?;
     let bytes = result?;
     if bytes.len() as u64 != s.size
         || s.sha256
@@ -191,6 +193,40 @@ pub async fn complete(
         return Err(api_error(StatusCode::BAD_REQUEST, "分片合并文件校验失败"));
     }
     upload::receive(&state, s.meta, bytes).await
+}
+
+pub(crate) async fn cleanup(catalog: &CatalogStore, storage: &Storage) -> anyhow::Result<()> {
+    if !storage.config.storage_configured() {
+        return Ok(());
+    }
+    let mut after = (String::new(), String::new());
+    loop {
+        let batch = catalog.expired_sessions((&after.0, &after.1))?;
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for (created, id, data) in batch {
+            after = (created, id.clone());
+            let _guard = catalog.writes.lock(id.clone()).await;
+            let Ok(session) = serde_json::from_str::<MultipartSession>(&data) else {
+                tracing::warn!("invalid expired multipart session");
+                continue;
+            };
+            // Completion can leave a staged object if the process stops after
+            // the S3 merge. Both operations are idempotent on retry.
+            if session.key == format!("_staging/{id}")
+                && storage
+                    .abort_multipart_upload(&session.key, &session.remote_id)
+                    .await
+                    .is_ok()
+                && storage.delete(&session.key).await.is_ok()
+            {
+                catalog.end_session(&id)?;
+            } else {
+                tracing::warn!("multipart cleanup deferred until next sweep");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

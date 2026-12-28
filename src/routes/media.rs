@@ -3,6 +3,7 @@ use crate::{
     catalog::Search,
     error::{api_error, catalog_failure, missing, ApiResult},
     model::{Media, Visibility},
+    transcode::TranscodeStatus,
 };
 use axum::{
     extract::{Path, Query, State},
@@ -14,6 +15,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub(super) fn view(state: &AppState, item: &Media) -> Value {
+    let job = if item.blob.can_thumbnail() {
+        state.transcode.status_for(&item.blob.key).ok().flatten()
+    } else {
+        None
+    };
+    view_with_job(state, item, job.as_ref())
+}
+
+fn view_with_job(state: &AppState, item: &Media, job: Option<&TranscodeStatus>) -> Value {
     let policy = &state.config.links;
     let expires = policy
         .signing
@@ -47,8 +57,7 @@ pub(super) fn view(state: &AppState, item: &Media) -> Value {
         value["variant_url"] = json!(state.storage.public_url(&link(format!("/v/{id}"))));
     }
     if blob.can_thumbnail() {
-        let job = state.transcode.status_for(&blob.key).ok().flatten();
-        if image || job.as_ref().is_some_and(|j| j.status == "succeeded") {
+        if image || job.is_some_and(|j| j.status == "succeeded") {
             value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
         }
         if let Some(job) = job {
@@ -69,11 +78,29 @@ pub async fn list(
     Query(search): Query<Search>,
 ) -> ApiResult<Json<Value>> {
     state.storage.require_client("S3 未配置，图库暂不可用")?;
-    let (items, next) = state.catalog.list(search)?;
-    let items: Vec<_> = items.iter().map(|item| view(&state, item)).collect();
-    Ok(Json(
-        json!({"items":items,"next_cursor":next,"has_more":next.is_some()}),
-    ))
+    // A short substring may still require a scan. Keep database waits and
+    // response assembly off the async worker servicing other requests.
+    tokio::task::spawn_blocking(move || {
+        let (items, next) = state.catalog.list(search)?;
+        let keys: Vec<_> = items
+            .iter()
+            .filter(|item| item.blob.can_thumbnail())
+            .map(|item| item.blob.key.as_str())
+            .collect();
+        let jobs = state.transcode.statuses_for(&keys).unwrap_or_else(|error| {
+            tracing::warn!(%error, "thumbnail status unavailable");
+            Default::default()
+        });
+        let items: Vec<_> = items
+            .iter()
+            .map(|item| view_with_job(&state, item, jobs.get(&item.blob.key)))
+            .collect();
+        Ok(Json(
+            json!({"items":items,"next_cursor":next,"has_more":next.is_some()}),
+        ))
+    })
+    .await
+    .map_err(catalog_failure)?
 }
 
 pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {

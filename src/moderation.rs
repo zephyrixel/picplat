@@ -22,22 +22,7 @@ struct ModerationResponse {
     status: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ModerationStatus {
-    Approved,
-    Rejected,
-    Pending,
-}
-
-impl ModerationStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Approved => "approved",
-            Self::Rejected => "rejected",
-            Self::Pending => "pending",
-        }
-    }
-}
+pub use crate::model::ModerationStatus;
 
 pub fn configured(config: &AppConfig) -> bool {
     config.moderation_webhook_url.is_some()

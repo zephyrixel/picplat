@@ -183,7 +183,7 @@ async fn publish(
                 "媒体未通过内容审核",
             ));
         }
-        item.moderation_status = status.as_str().into();
+        item.moderation_status = status;
         state.storage.save_manifest(&item).await?;
         if let Err(e) = state.catalog.insert(&item) {
             let _ = state.storage.delete(&item.manifest_key()).await;
@@ -217,7 +217,7 @@ async fn publish(
             };
             if state
                 .edit(&item.id, |current| {
-                    current.moderation_status = status.as_str().into();
+                    current.moderation_status = status;
                     Ok(())
                 })
                 .await

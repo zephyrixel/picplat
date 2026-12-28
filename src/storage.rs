@@ -321,18 +321,21 @@ impl Storage {
     pub async fn abort_multipart_upload(&self, key: &str, upload_id: &str) -> ApiResult<()> {
         let client = self.require_client("S3 未配置，上传功能暂不可用")?;
         let bucket = self.bucket()?;
-        client
+        match client
             .abort_multipart_upload()
             .bucket(bucket)
             .key(key)
             .upload_id(upload_id)
             .send()
             .await
-            .map_err(|error| {
-                error!(error = %error, key, "S3 multipart abort failed");
-                api_error(StatusCode::BAD_GATEWAY, "清理未完成分片失败")
-            })?;
-        Ok(())
+        {
+            Ok(_) => Ok(()),
+            Err(e) if e.as_service_error().is_some_and(|e| e.is_no_such_upload()) => Ok(()),
+            Err(error) => {
+                error!(%error, "S3 multipart abort failed");
+                Err(api_error(StatusCode::BAD_GATEWAY, "清理未完成分片失败"))
+            }
+        }
     }
     pub async fn read(&self, key: &str) -> ApiResult<GetObjectOutput> {
         self.read_range(key, None).await

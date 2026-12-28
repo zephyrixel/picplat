@@ -2,65 +2,113 @@ pub mod migration;
 mod search;
 pub use search::Search;
 
-use crate::model::{Blob, Kind, Media, Metadata, MultipartSession, Visibility};
+use crate::model::{Blob, Kind, Media, Metadata, ModerationStatus, MultipartSession, Visibility};
 use keyed_lock::r#async::KeyedLock;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
 use std::{
     fs,
     path::Path,
     sync::{Mutex, MutexGuard},
 };
 
+/// SQLite is deliberately the source of truth for the catalog. S3 contains
+/// media bytes and recovery manifests, while reports and resumable sessions
+/// stay local and are pruned independently.
 pub struct CatalogStore {
     connection: Mutex<Connection>,
+    readers: Vec<Mutex<Connection>>,
     // Coordinate writes across SQLite and S3 without holding a DB transaction
     // across an await. Unrelated blobs and upload sessions remain independent.
     pub writes: KeyedLock<String>,
 }
 
-const SELECT_MEDIA: &str = "
- SELECT m.id,m.display_name,m.visibility,m.tags,m.management_token_hash,m.created_at,
-        m.moderation_status,m.legacy_key,b.*
- FROM media m JOIN blobs b ON b.sha256=m.blob_id";
+fn enum_error(index: usize, value: &str, expected: &'static str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        index,
+        rusqlite::types::Type::Text,
+        format!("invalid {expected}: {value}").into(),
+    )
+}
 
 fn media_row(row: &Row<'_>) -> rusqlite::Result<Media> {
-    let tags = serde_json::from_str(&row.get::<_, String>(3)?).map_err(|e| {
+    let tags = serde_json::from_str(row.get_ref(3)?.as_str()?).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
     })?;
+    let visibility = match row.get_ref(2)?.as_str()? {
+        "public" => Visibility::Public,
+        "unlisted" => Visibility::Unlisted,
+        other => return Err(enum_error(2, other, "visibility")),
+    };
+    let moderation = row.get_ref(6)?.as_str()?;
+    let moderation_status = ModerationStatus::parse(moderation)
+        .ok_or_else(|| enum_error(6, moderation, "moderation_status"))?;
     Ok(Media {
         id: row.get(0)?,
         meta: Metadata {
             display_name: row.get(1)?,
-            visibility: if row.get::<_, String>(2)? == "public" {
-                Visibility::Public
-            } else {
-                Visibility::Unlisted
-            },
+            visibility,
             tags,
         },
         management_token_hash: row.get(4)?,
         created_at: row.get(5)?,
-        moderation_status: row.get(6)?,
+        moderation_status,
         legacy_key: row.get(7)?,
-        blob: blob_row(row)?,
+        blob: blob_row(row, 8)?,
     })
 }
 
-fn blob_row(row: &Row<'_>) -> rusqlite::Result<Blob> {
+// blob_details is returned alone or after the eight media columns.
+fn blob_row(row: &Row<'_>, base: usize) -> rusqlite::Result<Blob> {
+    let kind = match row.get_ref(base + 6)?.as_str()? {
+        "video" => Kind::Video,
+        "audio" => Kind::Audio,
+        "image" => Kind::Image,
+        other => return Err(enum_error(base + 6, other, "kind")),
+    };
     Ok(Blob {
-        sha256: row.get("sha256")?,
-        key: row.get("storage_key")?,
-        size: row.get("size")?,
-        content_type: row.get("content_type")?,
-        width: row.get("width")?,
-        height: row.get("height")?,
-        kind: match row.get::<_, String>("kind")?.as_str() {
-            "video" => Kind::Video,
-            "audio" => Kind::Audio,
-            _ => Kind::Image,
-        },
-        duration: row.get("duration")?,
+        sha256: row.get(base)?,
+        key: row.get(base + 1)?,
+        size: row.get(base + 2)?,
+        content_type: row.get(base + 3)?,
+        width: row.get(base + 4)?,
+        height: row.get(base + 5)?,
+        kind,
+        duration: row.get(base + 7)?,
     })
+}
+
+// Bind the entire tag list once per statement. No round trip per tag.
+fn index_media(tx: &Transaction<'_>, seq: i64, tags: &[String]) -> anyhow::Result<()> {
+    if !tags.is_empty() {
+        let json = serde_json::to_string(tags)?;
+        tx.prepare_cached(
+            "INSERT INTO tags(name) SELECT value FROM json_each(?) WHERE true
+             ON CONFLICT(name) DO NOTHING",
+        )?
+        .execute([&json])?;
+        tx.prepare_cached(
+            "INSERT INTO media_tags(media_id,tag_id,position)
+             SELECT ?1,t.id,j.key FROM json_each(?2) j JOIN tags t ON t.name=j.value
+             WHERE true ON CONFLICT(tag_id,media_id) DO NOTHING",
+        )?
+        .execute(params![seq, json])?;
+    }
+    tx.prepare_cached(
+        "INSERT INTO gallery_search(rowid,text) SELECT seq,text FROM gallery_documents WHERE seq=?",
+    )?
+    .execute([seq])?;
+    Ok(())
+}
+
+fn configure(db: &Connection) -> rusqlite::Result<()> {
+    db.set_prepared_statement_cache_capacity(64);
+    db.execute_batch(
+        "PRAGMA busy_timeout=5000;
+         PRAGMA foreign_keys=ON;
+         PRAGMA temp_store=MEMORY;
+         PRAGMA cache_size=-20000;
+         PRAGMA mmap_size=268435456;",
+    )
 }
 
 impl CatalogStore {
@@ -72,56 +120,37 @@ impl CatalogStore {
             fs::create_dir_all(parent)?;
         }
         let mut db = Connection::open(path)?;
+        configure(&db)?;
+        // On a new file set auto_vacuum before WAL initializes the header.
         db.execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;",
+            "PRAGMA auto_vacuum=INCREMENTAL;
+             PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;",
         )?;
-        let tx = db.transaction()?;
-        migration::stage_legacy(&tx)?;
-        tx.execute_batch("
-            CREATE TABLE IF NOT EXISTS blobs (
-                sha256 TEXT PRIMARY KEY,
-                storage_key TEXT NOT NULL UNIQUE,
-                size INTEGER NOT NULL,
-                content_type TEXT NOT NULL,
-                width INTEGER, height INTEGER
-            );
-            CREATE TABLE IF NOT EXISTS media (
-                id TEXT PRIMARY KEY,
-                blob_id TEXT NOT NULL REFERENCES blobs(sha256),
-                display_name TEXT NOT NULL,
-                visibility TEXT NOT NULL DEFAULT 'unlisted' CHECK(visibility IN ('public','unlisted')),
-                management_token_hash TEXT,
-                tags TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(tags)),
-                created_at TEXT NOT NULL,
-                moderation_status TEXT NOT NULL DEFAULT 'approved' CHECK(moderation_status IN ('approved','pending','rejected')),
-                legacy_key TEXT UNIQUE
-            );
-            CREATE INDEX IF NOT EXISTS media_blob ON media(blob_id);
-            CREATE INDEX IF NOT EXISTS public_gallery ON media(created_at, id)
-                WHERE visibility='public' AND moderation_status='approved';
-            CREATE TABLE IF NOT EXISTS reports (
-                id INTEGER PRIMARY KEY, media_id TEXT NOT NULL,
-                reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-            CREATE TABLE IF NOT EXISTS multipart_sessions (
-                id TEXT PRIMARY KEY, session TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );")?;
-        if !tx
-            .prepare("SELECT * FROM blobs")?
-            .column_names()
-            .contains(&"kind")
-        {
-            tx.execute_batch(
-                "
-                ALTER TABLE blobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'
-                    CHECK(kind IN ('image', 'video', 'audio'));
-                ALTER TABLE blobs ADD COLUMN duration REAL;
-            ",
-            )?;
+        migration::upgrade(&mut db)?;
+        // Existing NONE databases need one rewrite to add pointer maps.
+        // Check independently of user_version so an interrupted VACUUM retries.
+        if db.pragma_query_value(None, "auto_vacuum", |r| r.get::<_, u32>(0))? == 0 {
+            db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
         }
-        tx.commit()?;
+
+        let mut readers = Vec::new();
+        if db.path().is_some_and(|p| !p.is_empty()) {
+            let count = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(1, 4))
+                .unwrap_or(1);
+            for _ in 0..count {
+                let reader = Connection::open_with_flags(
+                    path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+                )?;
+                configure(&reader)?;
+                readers.push(Mutex::new(reader));
+            }
+        }
         Ok(Self {
             connection: Mutex::new(db),
+            readers,
             writes: KeyedLock::new(),
         })
     }
@@ -132,25 +161,50 @@ impl CatalogStore {
             .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))
     }
 
+    fn read(&self) -> anyhow::Result<MutexGuard<'_, Connection>> {
+        // Only a private in-memory database needs to share the writer.
+        let Some(first) = self.readers.first() else {
+            return self.db();
+        };
+        if let Some(db) = self.readers.iter().find_map(|r| r.try_lock().ok()) {
+            return Ok(db);
+        }
+        first
+            .lock()
+            .map_err(|_| anyhow::anyhow!("catalog reader lock poisoned"))
+    }
+
+    pub fn maintain(&self) -> anyhow::Result<()> {
+        let db = self.db()?;
+        // incremental_vacuum yields one row per freed page. execute_batch
+        // stops after the first SQLITE_ROW, so explicitly drive it to DONE.
+        let mut statement = db.prepare("PRAGMA incremental_vacuum(256)")?;
+        let mut pages = statement.query([])?;
+        while pages.next()?.is_some() {}
+        db.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);")?;
+        Ok(())
+    }
+
     pub fn blob(&self, digest: &str) -> anyhow::Result<Option<Blob>> {
         Ok(self
-            .db()?
-            .query_row(
-                "SELECT b.* FROM blobs b JOIN media ON media.blob_id=b.sha256 WHERE b.sha256=? LIMIT 1",
-                [digest],
-                blob_row,
-            )
+            .read()?
+            .prepare_cached(
+                "SELECT b.* FROM blob_details b
+                 WHERE b.seq=(SELECT seq FROM blobs WHERE sha256=unhex(?))
+                   AND EXISTS(SELECT 1 FROM media m WHERE m.blob_id=b.seq)",
+            )?
+            .query_row([digest], |r| blob_row(r, 0))
             .optional()?)
     }
 
     pub fn source(&self, key: &str) -> anyhow::Result<Option<Blob>> {
         Ok(self
-            .db()?
-            .query_row(
-                "SELECT b.* FROM blobs b JOIN media ON media.blob_id=b.sha256 WHERE b.storage_key=? LIMIT 1",
-                [key],
-                blob_row,
-            )
+            .read()?
+            .prepare_cached(
+                "SELECT b.* FROM blob_details b WHERE b.storage_key=?
+                 AND EXISTS(SELECT 1 FROM media m WHERE m.blob_id=b.seq)",
+            )?
+            .query_row([key], |r| blob_row(r, 0))
             .optional()?)
     }
 
@@ -158,70 +212,82 @@ impl CatalogStore {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         let b = &item.blob;
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO blobs(sha256,storage_key,size,content_type,width,height,kind,duration)
-                    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",
-            params![
-                b.sha256,
-                b.key,
-                b.size,
-                b.content_type,
-                b.width,
-                b.height,
-                b.kind.as_str(),
-                b.duration
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO media(id,blob_id,display_name,visibility,management_token_hash,
-                               tags,created_at,moderation_status,legacy_key)
-             VALUES(?,?,?,?,?,?,?,?,?)",
-            params![
+             VALUES(unhex(?),?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",
+        )?
+        .execute(params![
+            b.sha256,
+            b.key,
+            b.size,
+            b.content_type,
+            b.width,
+            b.height,
+            b.kind.as_str(),
+            b.duration
+        ])?;
+        let seq = tx
+            .prepare_cached(
+                "INSERT INTO media(id,blob_id,display_name,visibility,management_token_hash,
+                                   created_at,moderation_status,legacy_key)
+                 VALUES(?1,(SELECT seq FROM blobs WHERE sha256=unhex(?2)),?3,?4,
+                        coalesce(unhex(?5),?5),?6,?7,?8)",
+            )?
+            .insert(params![
                 item.id,
                 b.sha256,
                 item.meta.display_name,
                 item.meta.visibility.as_str(),
                 item.management_token_hash,
-                serde_json::to_string(&item.meta.tags)?,
                 item.created_at,
-                item.moderation_status,
+                item.moderation_status.as_str(),
                 item.legacy_key
-            ],
-        )?;
+            ])?;
+        index_media(&tx, seq, &item.meta.tags)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn update(&self, item: &Media) -> anyhow::Result<()> {
-        let changed = self.db()?.execute(
-            "UPDATE media SET display_name=?,visibility=?,tags=?,moderation_status=? WHERE id=?",
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let seq: i64 = tx.query_row(
+            "UPDATE media SET display_name=?,visibility=?,moderation_status=? WHERE id=? RETURNING seq",
             params![
                 item.meta.display_name,
                 item.meta.visibility.as_str(),
-                serde_json::to_string(&item.meta.tags)?,
-                item.moderation_status,
+                item.moderation_status.as_str(),
                 item.id
             ],
+            |r| r.get(0),
         )?;
-        anyhow::ensure!(changed == 1, "media missing");
+        tx.execute("DELETE FROM gallery_search WHERE rowid=?", [seq])?;
+        tx.execute("DELETE FROM media_tags WHERE media_id=?", [seq])?;
+        index_media(&tx, seq, &item.meta.tags)?;
+        tx.commit()?;
         Ok(())
+    }
+
+    fn contains(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self
+            .read()?
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM media WHERE id=?)")?
+            .query_row([id], |r| r.get(0))?)
     }
 
     pub fn get(&self, id: &str) -> anyhow::Result<Option<Media>> {
         Ok(self
-            .db()?
-            .query_row(&format!("{SELECT_MEDIA} WHERE m.id=?"), [id], media_row)
+            .read()?
+            .prepare_cached("SELECT * FROM media_details WHERE id=?")?
+            .query_row([id], media_row)
             .optional()?)
     }
 
     pub fn legacy(&self, key: &str) -> anyhow::Result<Option<Media>> {
         Ok(self
-            .db()?
-            .query_row(
-                &format!("{SELECT_MEDIA} WHERE m.legacy_key=?"),
-                [key],
-                media_row,
-            )
+            .read()?
+            .prepare_cached("SELECT * FROM media_details WHERE legacy_key=?")?
+            .query_row([key], media_row)
             .optional()?)
     }
 
@@ -230,10 +296,14 @@ impl CatalogStore {
     pub fn remove(&self, item: &Media) -> anyhow::Result<bool> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
-        tx.execute("DELETE FROM media WHERE id=?", [&item.id])?;
+        let blob_id: i64 = tx.query_row(
+            "DELETE FROM media WHERE id=? RETURNING blob_id",
+            [&item.id],
+            |r| r.get(0),
+        )?;
         let last = tx.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM media WHERE blob_id=?)",
-            [&item.blob.sha256],
+            [blob_id],
             |row| row.get(0),
         )?;
         tx.commit()?;
@@ -241,9 +311,14 @@ impl CatalogStore {
     }
 
     pub fn unused_blobs(&self) -> anyhow::Result<Vec<String>> {
-        let keys = self.db()?.prepare(
-            "SELECT storage_key FROM blobs WHERE NOT EXISTS(SELECT 1 FROM media WHERE blob_id=blobs.sha256)")?
-            .query_map([], |row|row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let keys = self
+            .read()?
+            .prepare(
+                "SELECT storage_key FROM blobs b
+                 WHERE NOT EXISTS(SELECT 1 FROM media m WHERE m.blob_id=b.seq)",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(keys)
     }
 
@@ -255,8 +330,10 @@ impl CatalogStore {
 
     pub fn report(&self, id: &str, reason: &str) -> anyhow::Result<bool> {
         Ok(self.db()?.execute(
-            "INSERT INTO reports(media_id,reason) SELECT id,? FROM media WHERE id=? AND moderation_status='approved'",
-            params![reason,id])? == 1)
+            "INSERT INTO reports(media_id,reason)
+             SELECT id,? FROM media WHERE id=? AND moderation_status='approved'",
+            params![reason, id],
+        )? == 1)
     }
 
     pub fn add_session(&self, id: &str, session: &MultipartSession) -> anyhow::Result<()> {
@@ -269,12 +346,12 @@ impl CatalogStore {
 
     pub fn session(&self, id: &str) -> anyhow::Result<Option<MultipartSession>> {
         let data: Option<String> = self
-            .db()?
-            .query_row(
-                "SELECT session FROM multipart_sessions WHERE id=?",
-                [id],
-                |r| r.get(0),
-            )
+            .read()?
+            .prepare_cached(
+                "SELECT session FROM multipart_sessions WHERE id=?
+                 AND created_at >= datetime('now','-1 day')",
+            )?
+            .query_row([id], |r| r.get(0))
             .optional()?;
         Ok(data.map(|json| serde_json::from_str(&json)).transpose()?)
     }
@@ -284,4 +361,24 @@ impl CatalogStore {
             .execute("DELETE FROM multipart_sessions WHERE id=?", [id])?;
         Ok(())
     }
+
+    // Leave the recovery record in place until remote cleanup succeeds.
+    pub fn expired_sessions(
+        &self,
+        after: (&str, &str),
+    ) -> anyhow::Result<Vec<(String, String, String)>> {
+        let rows = self
+            .read()?
+            .prepare_cached(
+                "SELECT created_at,id,session FROM multipart_sessions
+                 WHERE created_at < datetime('now','-1 day') AND (created_at,id)>(?1,?2)
+                 ORDER BY created_at,id LIMIT 128",
+            )?
+            .query_map(after, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
 }
+
+#[cfg(test)]
+mod tests;

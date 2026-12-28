@@ -44,13 +44,6 @@ async fn main() -> anyhow::Result<()> {
         .map(purge::PurgeHook::start)
         .unzip();
     let config = Arc::new(config);
-    let stats = config
-        .stats_db_path
-        .as_deref()
-        .filter(|_| config.admin_token_hash.is_some())
-        .map(stats::AccessStats::open)
-        .transpose()?
-        .map(Arc::new);
     let catalog = Arc::new(catalog::CatalogStore::open(&config.catalog_db_path)?);
     let storage = storage::Storage::from_config(config.clone()).await;
     let transcode = Arc::new(transcode::TranscodeQueue::open(
@@ -60,6 +53,21 @@ async fn main() -> anyhow::Result<()> {
         catalog.clone(),
     )?);
     catalog::migration::run(&catalog, &storage, &transcode).await?;
+    let stats = config
+        .stats_db_path
+        .as_deref()
+        .filter(|_| config.admin_token_hash.is_some())
+        .map(|path| {
+            stats::AccessStats::open(
+                path,
+                config
+                    .storage_configured()
+                    .then_some(config.catalog_db_path.as_str()),
+            )
+        })
+        .transpose()?
+        .map(Arc::new);
+    let maintenance_worker = tokio::spawn(maintenance(catalog.clone(), storage.clone()));
     let app_state = AppState {
         config: config.clone(),
         storage,
@@ -92,8 +100,26 @@ async fn main() -> anyhow::Result<()> {
             tracing::warn!("CDN purge queue did not drain before shutdown");
         }
     }
+    maintenance_worker.abort();
     transcode_worker.abort();
     Ok(())
+}
+
+async fn maintenance(catalog: Arc<catalog::CatalogStore>, storage: storage::Storage) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        if let Err(error) = multipart::cleanup(&catalog, &storage).await {
+            tracing::warn!(%error, "multipart cleanup failed");
+        }
+        let db = catalog.clone();
+        match tokio::task::spawn_blocking(move || db.maintain()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "catalog maintenance failed"),
+            Err(error) => tracing::error!(%error, "catalog maintenance stopped unexpectedly"),
+        }
+    }
 }
 
 async fn shutdown_signal() {

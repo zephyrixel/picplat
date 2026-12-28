@@ -1,8 +1,8 @@
-use super::{media_row, CatalogStore, Media, SELECT_MEDIA};
+use super::{media_row, CatalogStore, Media};
 use crate::error::{api_error, catalog_failure, ApiResult};
 use axum::http::StatusCode;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rusqlite::params;
+use rusqlite::{params, Connection, Params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,88 @@ struct Cursor {
     size: i64,
 }
 
+// Avoid sorting all matches of a very common word or tag. Check for a
+// 513th match, then either drive the query from the matching rowids
+// or walk the gallery index and stop as soon as a page is full.
+fn selective(
+    db: &Connection,
+    candidates: &'static str,
+    args: impl Params,
+) -> rusqlite::Result<bool> {
+    let mut probe = String::from(candidates);
+    probe.push_str(" LIMIT 1 OFFSET 512");
+    Ok(!db.prepare_cached(&probe)?.exists(args)?)
+}
+
+const TAG: &str =
+    "SELECT mt.media_id FROM tags t JOIN media_tags mt ON mt.tag_id=t.id WHERE t.name=?2";
+const SUBSTRING: &str = "SELECT rowid FROM gallery_search WHERE gallery_search MATCH lower(?1)";
+const SHORT_TAG: &str = "SELECT mt.media_id FROM tags t CROSS JOIN media_tags mt ON mt.tag_id=t.id
+                         WHERE instr(lower(t.name),lower(?1))";
+
+// Only fixed SQL fragments enter the statement cache. Omitting inactive
+// predicates keeps the index range usable on deep cursor pages.
+fn list_sql<'a>(
+    db: &Connection,
+    search: &'a Search,
+    after: bool,
+    phrase: &'a str,
+) -> rusqlite::Result<(String, &'a str)> {
+    let (q, tag, sort) = (search.q.trim(), search.tag.trim(), search.sort);
+    let by_tag = !tag.is_empty() && selective(db, TAG, params![q, tag])?;
+    let by_text = !by_tag && !phrase.is_empty() && selective(db, SUBSTRING, [phrase])?;
+    let ranked = sort == Sort::Largest && !by_tag && !by_text;
+    let mut sql = String::from(if ranked {
+        "SELECT d.* FROM blobs ranked CROSS JOIN media_details d ON d.seq=ranked.seq"
+    } else {
+        "SELECT d.* FROM media_details d"
+    });
+    sql.push_str(" WHERE d.visibility='public' AND d.moderation_status='approved'");
+    if by_tag || by_text {
+        sql.push_str(" AND d.media_seq IN (");
+        sql.push_str(if by_tag { TAG } else { SUBSTRING });
+        sql.push(')');
+    }
+    if !tag.is_empty() && !by_tag {
+        sql.push_str(
+            " AND EXISTS(SELECT 1 FROM media_tags WHERE media_id=d.media_seq
+                      AND tag_id=(SELECT id FROM tags WHERE name=?2))",
+        );
+    }
+    if !q.is_empty() && !by_text {
+        sql.push_str(" AND (instr(lower(d.display_name),lower(?1)) OR ");
+        // FTS5 trigrams require three characters. For shorter searches,
+        // scan the distinct tag dictionary once if it yields only a few hits.
+        if !by_tag && phrase.is_empty() && selective(db, SHORT_TAG, [q])? {
+            sql.push_str("d.media_seq IN (");
+            sql.push_str(SHORT_TAG);
+            sql.push(')');
+        } else {
+            sql.push_str(
+                "EXISTS(SELECT 1 FROM media_tags mt JOIN tags t ON t.id=mt.tag_id
+                          WHERE mt.media_id=d.media_seq AND instr(lower(t.name),lower(?1)))",
+            );
+        }
+        sql.push(')');
+    }
+    if after {
+        sql.push_str(match sort {
+            Sort::Newest => " AND (d.created_at,d.id) < (?4,?3)",
+            Sort::Oldest => " AND (d.created_at,d.id) > (?4,?3)",
+            Sort::Largest if ranked => " AND ranked.size<=?5 AND (ranked.size<?5 OR d.id>?3)",
+            Sort::Largest => " AND (d.size<?5 OR (d.size=?5 AND d.id>?3))",
+        });
+    }
+    sql.push_str(match sort {
+        Sort::Newest => " ORDER BY d.created_at DESC,d.id DESC",
+        Sort::Oldest => " ORDER BY d.created_at,d.id",
+        Sort::Largest if ranked => " ORDER BY ranked.size DESC,d.id",
+        Sort::Largest => " ORDER BY d.size DESC,d.id",
+    });
+    sql.push_str(" LIMIT ?6");
+    Ok((sql, if by_text { phrase } else { q }))
+}
+
 impl CatalogStore {
     pub fn list(&self, mut search: Search) -> ApiResult<(Vec<Media>, Option<String>)> {
         let limit = search.limit.unwrap_or(40).clamp(1, 100);
@@ -48,32 +130,29 @@ impl CatalogStore {
                     .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "游标无效或筛选条件已改变"))
             })
             .transpose()?;
-        let (condition, order) = match search.sort {
-            Sort::Newest => (
-                "(m.created_at,m.id) < (?4,?3)",
-                "m.created_at DESC,m.id DESC",
-            ),
-            Sort::Oldest => ("(m.created_at,m.id) > (?4,?3)", "m.created_at,m.id"),
-            Sort::Largest => ("b.size < ?5 OR (b.size=?5 AND m.id>?3)", "b.size DESC,m.id"),
+        let q = search.q.trim();
+        // Names and tags never contain controls. A newline separates fields in
+        // gallery_documents and must not let a match span two distinct tags.
+        if q.chars().any(char::is_control) {
+            return Ok((Vec::new(), None));
+        }
+        // Bind an FTS phrase, escaping embedded quotes. Operators and wildcard
+        // characters in the user's substring have no special meaning.
+        let phrase = if q.chars().nth(2).is_some() {
+            format!("\"{}\"", q.replace('"', "\"\""))
+        } else {
+            String::new()
         };
-        let sql = format!(
-            "{SELECT_MEDIA}
-            WHERE m.visibility='public' AND m.moderation_status='approved'
-            AND (?1='' OR instr(lower(m.display_name),lower(?1)) OR EXISTS
-                (SELECT 1 FROM json_each(m.tags) WHERE instr(lower(value),lower(?1))))
-            AND (?2='' OR EXISTS (SELECT 1 FROM json_each(m.tags) WHERE value=?2))
-            AND (?3 IS NULL OR {condition})
-            ORDER BY {order} LIMIT ?6"
-        );
         let c = after.as_ref();
-        let mut items = self
-            .db()
-            .map_err(catalog_failure)?
-            .prepare(&sql)
+        let db = self.read().map_err(catalog_failure)?;
+        let (sql, term) =
+            list_sql(&db, &search, after.is_some(), &phrase).map_err(catalog_failure)?;
+        let mut items = db
+            .prepare_cached(&sql)
             .map_err(catalog_failure)?
             .query_map(
                 params![
-                    search.q.trim(),
+                    term,
                     search.tag.trim(),
                     c.map(|v| &v.id),
                     c.map(|v| &v.created_at),
@@ -117,7 +196,7 @@ mod tests {
         let db = CatalogStore::open(":memory:").unwrap();
         let mut item = Media::new(
             Blob {
-                sha256: "x".into(),
+                sha256: crate::model::digest(b"x"),
                 key: "_blobs/x.png".into(),
                 size: 10,
                 content_type: "image/png".into(),
@@ -134,12 +213,11 @@ mod tests {
         );
         for id in ["b", "c", "a", "pending", "rejected", "secret"] {
             item.id = id.into();
-            item.moderation_status = if matches!(id, "pending" | "rejected") {
-                id
-            } else {
-                "approved"
-            }
-            .into();
+            item.moderation_status = match id {
+                "pending" => crate::model::ModerationStatus::Pending,
+                "rejected" => crate::model::ModerationStatus::Rejected,
+                _ => crate::model::ModerationStatus::Approved,
+            };
             if id == "secret" {
                 item.meta.visibility = Visibility::Unlisted
             }
@@ -205,10 +283,14 @@ mod tests {
             let row = db.get(id).unwrap().unwrap();
             assert_eq!(db.remove(&row).unwrap(), id == "rejected");
         }
-        assert!(db.blob("x").unwrap().is_none());
+        assert!(db.blob(&item.blob.sha256).unwrap().is_none());
         assert_eq!(db.unused_blobs().unwrap(), ["_blobs/x.png"]);
         assert!(db.source("_blobs/x.png").unwrap().is_none());
         db.forget_blob("_blobs/x.png").unwrap();
         assert!(db.unused_blobs().unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "benchmark.rs"]
+mod benchmark;

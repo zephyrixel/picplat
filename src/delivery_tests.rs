@@ -123,7 +123,7 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
         let mut item = Media::new(
             Blob {
                 key: key.into(),
-                sha256: key.into(),
+                sha256: model::digest(key.as_bytes()),
                 size: 5,
                 content_type: "image/png".into(),
                 kind: crate::model::Kind::Image,
@@ -162,7 +162,7 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
             stats: config
                 .stats_db_path
                 .as_deref()
-                .map(|path| Arc::new(stats::AccessStats::open(path).unwrap())),
+                .map(|path| Arc::new(stats::AccessStats::open(path, None).unwrap())),
             metrics: Arc::new(metrics::AppMetrics::new()),
             config,
             purge: None,
@@ -885,4 +885,84 @@ async fn upload_limits_follow_sniffed_kind() {
         app.oneshot(form_upload(VIDEO)).await.unwrap().status(),
         StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn expired_multipart_cleanup_retries_failures_without_losing_live_sessions() {
+    let (state, requests) = state(config()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite");
+    let store = CatalogStore::open(path.to_str().unwrap()).unwrap();
+    for id in ["old", "active"] {
+        store
+            .add_session(
+                id,
+                &model::MultipartSession {
+                    key: format!("_staging/{id}"),
+                    remote_id: "test".into(),
+                    meta: Metadata {
+                        display_name: "test.png".into(),
+                        ..Default::default()
+                    },
+                    size: 32,
+                    chunk_size: 32,
+                    sha256: None,
+                },
+            )
+            .unwrap();
+    }
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute(
+        "UPDATE multipart_sessions SET created_at=datetime('now','-2 days') WHERE id='old'",
+        [],
+    )
+    .unwrap();
+    assert!(store.session("old").unwrap().is_none());
+    let mut offline = state.storage.clone();
+    offline.client = None;
+    multipart::cleanup(&store, &offline).await.unwrap();
+    assert_eq!(store.expired_sessions(("", "")).unwrap().len(), 1);
+    multipart::cleanup(&store, &state.storage).await.unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert!(store.expired_sessions(("", "")).unwrap().is_empty());
+    assert!(store.session("active").unwrap().is_some());
+}
+
+#[tokio::test]
+async fn manifest_import_is_not_repeated_on_normal_startup() {
+    let (state, requests) = state(config()).await;
+    catalog::migration::run(&state.catalog, &state.storage, &state.transcode)
+        .await
+        .unwrap();
+    let initial = requests.load(Ordering::SeqCst);
+    assert!(initial > 0);
+    catalog::migration::run(&state.catalog, &state.storage, &state.transcode)
+        .await
+        .unwrap();
+    assert_eq!(requests.load(Ordering::SeqCst), initial);
+}
+
+#[tokio::test]
+async fn gallery_batch_status_covers_shared_blobs_and_missing_jobs() {
+    let (state, _) = state(config()).await;
+    let mut item = state.catalog.legacy("a.png").unwrap().unwrap();
+    state.transcode.enqueue_thumbnail(&item.blob).unwrap();
+    item.id = Uuid::new_v4().to_string();
+    item.legacy_key = None;
+    state.catalog.insert(&item).unwrap();
+    let other = state.catalog.legacy("source.png").unwrap().unwrap();
+    let jobs = state
+        .transcode
+        .statuses_for(&[&item.blob.key, &item.blob.key, &other.blob.key])
+        .unwrap();
+    assert_eq!(jobs.len(), 1);
+    let gallery = json_body(send(&router(state), Request::get("/api/media")).await).await;
+    let rows = gallery["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(
+            row["transcode_status"],
+            json!({"status":"pending","attempts":0})
+        );
+    }
 }

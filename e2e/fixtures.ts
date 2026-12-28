@@ -20,6 +20,7 @@ async function legacyCatalog(catalog: string, s3: S3TestServer) {
     CREATE TABLE media (key TEXT PRIMARY KEY, filename TEXT, uploaded_at TEXT, moderation_status TEXT);
     CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE media_tags (media_key TEXT REFERENCES media(key), tag_id INTEGER REFERENCES tags(id));
+    CREATE INDEX media_tags_tag_idx ON media_tags(tag_id);
     INSERT INTO media VALUES ('${legacyKey}', '16c55a85-ec9f-4782-991d-90c43823f15d-beach.png', '2026-12-26T12:00:00Z', 'approved');
     INSERT INTO media VALUES ('${legacyRenamed}', '手动改名.png', '2026-12-25T12:00:00Z', 'approved');
     INSERT INTO media VALUES ('blocked.png', 'blocked.png', '2026-12-26T12:00:00Z', 'rejected');

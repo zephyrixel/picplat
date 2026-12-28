@@ -12,7 +12,9 @@ test('old links, names, tags and moderation survive one-time migration and rebui
   expect(media.management_token_hash).toBeNull()
   const renamed = db.prepare('SELECT * FROM media WHERE legacy_key=?').get(legacyRenamed)!
   expect(renamed.display_name).toBe('手动改名.png')
-  expect(JSON.parse(renamed.tags as string)).toEqual(['海'])
+  expect(db.prepare(
+    'SELECT t.name FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=? ORDER BY mt.position',
+  ).all(renamed.seq)).toEqual([{ name: '海' }])
   expect(renamed.created_at).toBe('2026-12-25T12:00:00Z')
   expect(db.prepare('SELECT count(*) AS n FROM media').get()?.n).toBe(4)
   expect(db.prepare('SELECT count(*) AS n FROM blobs').get()?.n).toBe(1)

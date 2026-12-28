@@ -12,6 +12,7 @@ use image::{imageops, DynamicImage, GenericImageView, Rgba};
 use imageproc::drawing::draw_text_mut;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
+    collections::HashMap,
     fs,
     path::Path,
     sync::{Arc, Mutex},
@@ -73,6 +74,7 @@ impl TranscodeQueue {
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
              );
              CREATE INDEX IF NOT EXISTS transcode_source_idx ON transcode_jobs(source_key,kind,id);
+             CREATE INDEX IF NOT EXISTS transcode_pending_idx ON transcode_jobs(id) WHERE status='pending';
              CREATE UNIQUE INDEX IF NOT EXISTS transcode_pending_source_idx
                 ON transcode_jobs(source_key, kind) WHERE status IN ('pending','running');
              UPDATE transcode_jobs SET status='pending' WHERE status='running';",
@@ -135,19 +137,55 @@ impl TranscodeQueue {
         Ok(())
     }
 
-    pub fn status_for(&self, source_key: &str) -> anyhow::Result<Option<TranscodeStatus>> {
+    pub fn status_for(&self, key: &str) -> anyhow::Result<Option<TranscodeStatus>> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("transcode queue lock poisoned"))?;
+        let mut statement = db.prepare_cached(
+            "SELECT status,attempts FROM transcode_jobs
+             WHERE source_key=? AND kind='thumbnail' ORDER BY id DESC LIMIT 1",
+        )?;
+        Ok(statement
+            .query_row([key], |row| {
+                Ok(TranscodeStatus {
+                    status: row.get(0)?,
+                    attempts: row.get(1)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn statuses_for(&self, keys: &[&str]) -> anyhow::Result<HashMap<String, TranscodeStatus>> {
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
         let connection = self
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("transcode queue lock poisoned"))?;
-        connection.query_row(
-            "SELECT status,attempts FROM transcode_jobs WHERE source_key=?1 AND kind='thumbnail' ORDER BY id DESC LIMIT 1",
-            params![source_key],
-            |row| Ok(TranscodeStatus {
-                status: row.get(0)?,
-                attempts: row.get(1)?,
-            }),
-        ).optional().map_err(Into::into)
+        // One indexed seek per distinct source in one snapshot, even for
+        // pages containing multiple uploads of the same blob.
+        let mut statement = connection.prepare_cached(
+            "SELECT j.source_key,j.status,j.attempts
+             FROM (SELECT DISTINCT value AS key FROM json_each(?)) k
+             JOIN transcode_jobs j ON j.id=(
+                SELECT id FROM transcode_jobs
+                WHERE source_key=k.key AND kind='thumbnail' ORDER BY id DESC LIMIT 1
+             )",
+        )?;
+        let jobs = statement
+            .query_map([serde_json::to_string(keys)?], |row| {
+                Ok((
+                    row.get(0)?,
+                    TranscodeStatus {
+                        status: row.get(1)?,
+                        attempts: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(jobs)
     }
 
     pub async fn run(self: Arc<Self>) {
