@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod community;
 pub mod delivery;
 pub mod media;
 pub mod multipart;
@@ -10,7 +11,7 @@ use crate::{
     config::AppConfig,
     error::{api_error, catalog_failure, missing, ApiResult},
     metrics::AppMetrics,
-    model::{digest, Media},
+    model::{token_matches, Media},
     moderation,
     purge::{Change, PurgeQueue},
     stats::AccessStats,
@@ -23,9 +24,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
-use subtle::ConstantTimeEq;
 use tokio::time::timeout;
 
 #[derive(Clone)]
@@ -119,6 +120,13 @@ impl AppState {
     }
 }
 
+fn issue_token() -> ApiResult<String> {
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret)
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "无法签发管理令牌"))?;
+    Ok(URL_SAFE_NO_PAD.encode(secret))
+}
+
 fn verify_management(headers: &HeaderMap, item: &Media) -> ApiResult<()> {
     verify(
         headers,
@@ -129,7 +137,7 @@ fn verify_management(headers: &HeaderMap, item: &Media) -> ApiResult<()> {
 
 fn verify(headers: &HeaderMap, name: &str, expected_hash: Option<&str>) -> ApiResult<()> {
     if let (Some(token), Some(hash)) = (headers.get(name), expected_hash) {
-        if bool::from(digest(token.as_bytes()).as_bytes().ct_eq(hash.as_bytes())) {
+        if token_matches(token.as_bytes(), hash) {
             return Ok(());
         }
     }

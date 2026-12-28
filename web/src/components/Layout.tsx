@@ -1,7 +1,8 @@
 import { CloudArrowUpIcon } from '@phosphor-icons/react/CloudArrowUp'
 import { FolderOpenIcon } from '@phosphor-icons/react/FolderOpen'
 import { ImagesSquareIcon } from '@phosphor-icons/react/ImagesSquare'
-import type { View } from '../hooks/useView'
+import { StackIcon } from '@phosphor-icons/react/Stack'
+import { follow, type View } from '../hooks/useView'
 import { LeafIcon } from '@phosphor-icons/react/Leaf'
 import { MoonStarsIcon } from '@phosphor-icons/react/MoonStars'
 import { PlantIcon } from '@phosphor-icons/react/Plant'
@@ -42,10 +43,11 @@ function Navigation({ view }: { view: View }) {
         [
           ['upload', CloudArrowUpIcon, t('app.upload')],
           ['gallery', ImagesSquareIcon, t('gallery.title')],
+          ['collections', StackIcon, t('collections.title')],
           ['uploads', FolderOpenIcon, t('local.title')],
         ] as const
       ).map(([key, Icon, label]) => (
-        <a key={key} href={'#' + key} aria-current={key === view ? 'page' : undefined}>
+        <a key={key} href={'/#' + key} onClick={follow} aria-current={key === view ? 'page' : undefined}>
           <Icon size={18} weight={key === view ? 'fill' : 'regular'} />
           {label}
         </a>
@@ -71,7 +73,7 @@ export function Layout({
   return (
     <div inert={inert} className="app-shell flex min-h-dvh flex-col">
       <header className="topbar frame">
-        <a className="brand" href="#upload">
+        <a className="brand" href="/#upload" onClick={follow}>
           <div className="brand-mark grid place-items-center">
             <PlantIcon size={24} weight="fill" />
           </div>

@@ -5,7 +5,15 @@ import { parseTags, validTags } from '../lib/metadata'
 
 export type Draft = { visibility: Visibility; tags: string }
 
-export function MediaFields({ draft, onChange }: { draft: Draft; onChange: (draft: Draft) => void }) {
+export function MediaFields({
+  draft,
+  onChange,
+  collection,
+}: {
+  draft: Draft
+  collection?: boolean
+  onChange: (draft: Draft) => void
+}) {
   const { t } = useTranslation()
   const valid = validTags(parseTags(draft.tags))
   return (
@@ -17,7 +25,7 @@ export function MediaFields({ draft, onChange }: { draft: Draft; onChange: (draf
           checked={draft.visibility === 'public'}
           onChange={(e) => onChange({ ...draft, visibility: e.target.checked ? 'public' : 'unlisted' })}
         />
-        {t('upload.publish')}
+        {t(collection ? 'collections.publish' : 'upload.publish')}
       </label>
       <label className="field tags-field">
         <TagIcon size={18} />

@@ -275,7 +275,7 @@ test('an initialized v1 catalog upgrades in place without rescanning the bucket'
   await site.restart()
   expect((await (await request.get('/api/media?q=Sunset')).json()).items).toHaveLength(0)
   expect((await (await request.get('/api/media?q=night')).json()).items).toHaveLength(1)
-  expect(catalogInfo(site.catalog)).toMatchObject({ version: 3, autoVacuum: 2, foreignKeyErrors: [] })
+  expect(catalogInfo(site.catalog)).toMatchObject({ version: 4, autoVacuum: 2, foreignKeyErrors: [] })
   expect(reports(site.catalog)).toEqual([{ media_id: media.id, reason: 'live' }])
   expect((await request.delete(path, { headers })).status()).toBe(204)
   expect(reports(site.catalog)).toEqual([])

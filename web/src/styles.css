@@ -6,6 +6,7 @@
 @import './styles/modal.css' layer(components);
 @import './styles/receipts.css' layer(components);
 @import './styles/responsive.css' layer(components);
+@import './styles/community.css' layer(components);
 
 @source './components';
 @source './main.tsx';

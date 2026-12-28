@@ -95,6 +95,15 @@ pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+pub fn token_matches(token: &[u8], hash: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    digest(token).as_bytes().ct_eq(hash.as_bytes()).into()
+}
+
+pub fn timestamp() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true)
+}
+
 impl Blob {
     pub fn can_transform(&self) -> bool {
         self.kind == Kind::Image && format::decoder(&self.content_type).is_some()
@@ -160,19 +169,30 @@ impl Metadata {
         if self.display_name.is_empty() || self.display_name.len() > 1024 {
             return Err("文件名不能为空且最多 1024 字节");
         }
-        if self.tags.len() > 32 {
-            return Err("最多 32 个标签");
-        }
-        let mut seen = HashSet::new();
-        for tag in &mut self.tags {
-            *tag = tag.trim().to_owned();
-            if tag.is_empty() || tag.chars().count() > 80 || tag.chars().any(char::is_control) {
-                return Err("标签应为 1 到 80 个可见字符");
-            }
-        }
-        self.tags.retain(|tag| seen.insert(tag.clone()));
+        clean_tags(&mut self.tags)?;
         Ok(self)
     }
+}
+
+pub fn clean_tags(tags: &mut Vec<String>) -> Result<(), &'static str> {
+    if tags.len() > 32 {
+        return Err("最多 32 个标签");
+    }
+    let mut seen = HashSet::new();
+    for tag in tags.iter_mut() {
+        *tag = tag.trim().to_owned();
+        if tag.is_empty() || tag.chars().count() > 80 || tag.chars().any(char::is_control) {
+            return Err("标签应为 1 到 80 个可见字符");
+        }
+    }
+    tags.retain(|tag| seen.insert(tag.clone()));
+    Ok(())
+}
+
+#[derive(Clone, Copy, Default, Debug, Serialize)]
+pub struct Counts {
+    pub like_count: i64,
+    pub comment_count: i64,
 }
 
 // Internal persisted record. The HTTP representation is an explicit allowlist.
@@ -180,6 +200,8 @@ impl Metadata {
 pub struct Media {
     pub id: String,
     pub blob: Blob,
+    #[serde(skip)]
+    pub counts: Counts,
     #[serde(flatten)]
     pub meta: Metadata,
     pub management_token_hash: Option<String>,
@@ -193,9 +215,10 @@ impl Media {
         Self {
             id: Uuid::new_v4().to_string(),
             blob,
+            counts: Counts::default(),
             meta,
             management_token_hash: None,
-            created_at: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            created_at: timestamp(),
             moderation_status: ModerationStatus::Approved,
             legacy_key: None,
         }

@@ -30,7 +30,10 @@ use config::AppConfig;
 use routes::{admin, delivery, media, multipart, upload, AppState};
 use std::{path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
-use tower_http::{services::ServeDir, trace::TraceLayer};
+use tower_http::{
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
 use tracing::{info, Instrument};
 
 #[tokio::main]
@@ -145,7 +148,7 @@ fn router(app_state: AppState) -> Router {
     let config = &app_state.config;
     let max_body =
         usize::try_from(config.largest_upload().saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
-    let mut api = Router::new()
+    let mut api = routes::community::router()
         .route("/media", get(media::list))
         .route(
             "/media/:id",
@@ -160,6 +163,7 @@ fn router(app_state: AppState) -> Router {
                 delete(admin::takedown).patch(admin::review),
             )
             .route("/admin/media/:id/content", get(admin::content))
+            .route("/admin/comments/:id", delete(admin::takedown_comment))
             .route("/admin/reports", get(admin::reports))
             .route("/admin/stats", get(admin::stats));
     }
@@ -201,6 +205,7 @@ fn router(app_state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(app_state.clone(), image_access))
         .nest("/api", api)
         .route("/metrics", get(routes::metrics))
+        .route_service("/c/:id", ServeFile::new("web/dist/index.html"))
         .fallback_service(
             ServeDir::new(PathBuf::from("web/dist")).append_index_html_on_directories(true),
         )

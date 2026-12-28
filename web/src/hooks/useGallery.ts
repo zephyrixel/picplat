@@ -1,17 +1,20 @@
 import { errorCode, type ErrorCode } from '../lib/apiError'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { listMedia } from '../api'
-import type { MediaItem, SortMode } from '../types'
+import { listPage } from '../api'
+import type { MediaItem, CollectionSummary, Counts, Target, SortMode } from '../types'
 
 type GalleryFilters = { query: string; tag: string; sort: SortMode }
 
-export function useGallery(visible: boolean) {
+export function useGallery<T extends MediaItem | CollectionSummary = MediaItem>(
+  visible: boolean,
+  kind: Target = 'media',
+) {
   const [query, setQuery] = useState('')
   const [tag, setTag] = useState('')
   const [sort, setSort] = useState<SortMode>('newest')
   const filters = useMemo(() => ({ query, tag, sort }), [query, tag, sort])
 
-  const [items, setItems] = useState<MediaItem[]>([])
+  const [items, setItems] = useState<T[]>([])
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
@@ -19,30 +22,33 @@ export function useGallery(visible: boolean) {
   const generation = useRef(0)
   const latest = useRef<GalleryFilters | null>(null)
   const refreshing = useRef(false)
-  const load = useCallback(async (filters: GalleryFilters) => {
-    const currentGeneration = ++generation.current
-    latest.current = filters
-    refreshing.current = true
-    setLoading(true)
-    setLoadingMore(false)
-    setNextCursor(null)
-    try {
-      const page = await listMedia(filters)
-      if (currentGeneration !== generation.current) return
-      setItems(page.items)
-      setNextCursor(page.next_cursor ?? null)
-      setError(undefined)
-    } catch (e) {
-      if (currentGeneration !== generation.current) return
-      setError(errorCode(e))
-      setItems([])
-    } finally {
-      if (currentGeneration === generation.current) {
-        refreshing.current = false
-        setLoading(false)
+  const load = useCallback(
+    async (filters: GalleryFilters) => {
+      const currentGeneration = ++generation.current
+      latest.current = filters
+      refreshing.current = true
+      setLoading(true)
+      setLoadingMore(false)
+      setNextCursor(null)
+      try {
+        const page = await listPage<T>(kind, filters)
+        if (currentGeneration !== generation.current) return
+        setItems(page.items)
+        setNextCursor(page.next_cursor ?? null)
+        setError(undefined)
+      } catch (e) {
+        if (currentGeneration !== generation.current) return
+        setError(errorCode(e))
+        setItems([])
+      } finally {
+        if (currentGeneration === generation.current) {
+          refreshing.current = false
+          setLoading(false)
+        }
       }
-    }
-  }, [])
+    },
+    [kind],
+  )
   useEffect(() => {
     if (!visible) {
       // A local edit may unlist a card. Drop the old page before re-entering.
@@ -67,9 +73,12 @@ export function useGallery(visible: boolean) {
     const currentGeneration = generation.current
     setLoadingMore(true)
     try {
-      const page = await listMedia({ ...filters, cursor: nextCursor })
+      const page = await listPage<T>(kind, { ...filters, cursor: nextCursor })
       if (currentGeneration !== generation.current) return
-      setItems((current) => [...current, ...page.items])
+      setItems((current) => {
+        const seen = new Set(current.map((item) => item.id))
+        return [...current, ...page.items.filter((item) => !seen.has(item.id))]
+      })
       setNextCursor(page.next_cursor ?? null)
       setError(undefined)
     } catch (e) {
@@ -78,10 +87,10 @@ export function useGallery(visible: boolean) {
     } finally {
       if (currentGeneration === generation.current) setLoadingMore(false)
     }
-  }, [loadingMore, nextCursor, filters])
+  }, [loadingMore, nextCursor, filters, kind])
   const add = useCallback(
-    (item: MediaItem) => {
-      if (item.visibility !== 'public' || item.moderation_status !== 'approved') return
+    (item: T) => {
+      if (item.visibility !== 'public' || ('moderation_status' in item && item.moderation_status !== 'approved')) return
       // The user may have changed views or filters while this upload ran.
       const filters = latest.current
       if (!filters) return
@@ -103,6 +112,9 @@ export function useGallery(visible: boolean) {
     query,
     tag,
     sort,
+    updateCounts: (id: string, counts: Counts) => {
+      setItems((current) => current.map((item) => (item.id === id ? { ...item, ...counts } : item)))
+    },
     onQuery: setQuery,
     onTag: setTag,
     onSort: setSort,

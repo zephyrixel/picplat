@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import type { UploadItem, UploadReceipt } from '../types'
+import type { CollectionReceipt, UploadItem, UploadReceipt } from '../types'
 
 type StoredUpload = {
   id: string
@@ -14,6 +14,7 @@ type StoredUpload = {
 
 interface UploadDatabase extends DBSchema {
   failed: { key: string; value: StoredUpload }
+  collections: { key: string; value: CollectionReceipt }
   receipts: { key: string; value: UploadReceipt }
 }
 
@@ -24,9 +25,10 @@ export function uploadDatabase() {
     // A v1 tab may hold the upgrade open. Keep uploading and allow export
     // instead of waiting indefinitely for it to close.
     database = new Promise((resolve, reject) => {
-      openDB<UploadDatabase>('picplat-upload-queue', 2, {
+      openDB<UploadDatabase>('picplat-upload-queue', 3, {
         upgrade(db, oldVersion) {
           if (oldVersion < 1) db.createObjectStore('failed', { keyPath: 'id' })
+          if (oldVersion < 3) db.createObjectStore('collections', { keyPath: 'id' })
           if (oldVersion < 2) db.createObjectStore('receipts', { keyPath: 'media.id' })
         },
         blocked() {

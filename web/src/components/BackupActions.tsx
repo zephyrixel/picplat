@@ -48,8 +48,8 @@ export function BackupActions({ receipts }: { receipts: Receipts }) {
       />
       <button
         className="small-btn"
-        disabled={busy || receipts.loading || !receipts.records.size}
-        onClick={() => downloadBackup([...receipts.records.values()])}
+        disabled={busy || receipts.loading || (!receipts.records.size && !receipts.collections.size)}
+        onClick={() => downloadBackup([...receipts.records.values()], [...receipts.collections.values()])}
       >
         <DownloadSimpleIcon size={17} />
         {t('local.export')}

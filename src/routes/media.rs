@@ -49,6 +49,8 @@ fn view_with_job(state: &AppState, item: &Media, job: Option<&TranscodeStatus>) 
         "tags": item.meta.tags,
         "moderation_status": item.moderation_status,
         "size": blob.size,
+        "like_count": item.counts.like_count,
+        "comment_count": item.counts.comment_count,
         "content_type": blob.content_type,
         "kind": blob.kind,
         "duration": blob.duration,
@@ -82,6 +84,30 @@ fn view_with_job(state: &AppState, item: &Media, job: Option<&TranscodeStatus>) 
     value
 }
 
+pub(super) fn search_error(error: SearchError) -> crate::error::ApiError {
+    match error {
+        SearchError::InvalidCursor => bad_request("游标无效或筛选条件已改变"),
+        SearchError::UnsupportedSort => bad_request("此列表不支持该排序"),
+        SearchError::Storage(error) => catalog_failure(error),
+    }
+}
+
+pub(super) fn views(state: &AppState, items: &[Media]) -> Vec<Value> {
+    let keys: Vec<_> = items
+        .iter()
+        .filter(|item| item.blob.can_thumbnail())
+        .map(|item| item.blob.key.as_str())
+        .collect();
+    let jobs = state.transcode.statuses_for(&keys).unwrap_or_else(|error| {
+        tracing::warn!(%error, "thumbnail status unavailable");
+        Default::default()
+    });
+    items
+        .iter()
+        .map(|item| view_with_job(state, item, jobs.get(&item.blob.key)))
+        .collect()
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Query(search): Query<Search>,
@@ -90,23 +116,8 @@ pub async fn list(
     // A short substring may still require a scan. Keep database waits and
     // response assembly off the async worker servicing other requests.
     tokio::task::spawn_blocking(move || {
-        let (items, next) = state.catalog.list(search).map_err(|error| match error {
-            SearchError::InvalidCursor => bad_request("游标无效或筛选条件已改变"),
-            SearchError::Storage(error) => catalog_failure(error),
-        })?;
-        let keys: Vec<_> = items
-            .iter()
-            .filter(|item| item.blob.can_thumbnail())
-            .map(|item| item.blob.key.as_str())
-            .collect();
-        let jobs = state.transcode.statuses_for(&keys).unwrap_or_else(|error| {
-            tracing::warn!(%error, "thumbnail status unavailable");
-            Default::default()
-        });
-        let items: Vec<_> = items
-            .iter()
-            .map(|item| view_with_job(&state, item, jobs.get(&item.blob.key)))
-            .collect();
+        let (items, next) = state.catalog.list(search).map_err(search_error)?;
+        let items = views(&state, &items);
         Ok(Json(
             json!({"items":items,"next_cursor":next,"has_more":next.is_some()}),
         ))
@@ -180,15 +191,22 @@ pub struct Report {
     reason: String,
 }
 
+impl Report {
+    pub(super) fn reason(&self) -> ApiResult<&str> {
+        let reason = self.reason.trim();
+        if reason.is_empty() || reason.chars().count() > 1000 {
+            return Err(bad_request("举报理由应为 1 到 1000 个字符"));
+        }
+        Ok(reason)
+    }
+}
+
 pub async fn report(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<Report>,
 ) -> ApiResult<StatusCode> {
-    let reason = body.reason.trim();
-    if reason.is_empty() || reason.chars().count() > 1000 {
-        return Err(bad_request("举报理由应为 1 到 1000 个字符"));
-    }
+    let reason = body.reason()?;
     if !state.catalog.report(&id, reason).map_err(catalog_failure)? {
         return Err(missing());
     }

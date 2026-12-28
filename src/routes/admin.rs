@@ -20,6 +20,19 @@ fn require_admin(state: &AppState, headers: &HeaderMap) -> ApiResult<()> {
     )
 }
 
+pub async fn takedown_comment(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    require_admin(&state, &headers)?;
+    state
+        .catalog
+        .delete_comment(&id, None)
+        .map_err(super::community::failure)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn takedown(
     State(state): State<AppState>,
     Path(id): Path<String>,

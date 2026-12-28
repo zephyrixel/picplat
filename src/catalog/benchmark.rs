@@ -87,7 +87,8 @@ fn catalog_benchmark() {
             search: Search::default(),
             id: id.clone(),
             created_at: item.created_at,
-            size: item.blob.size,
+            rank: item.blob.size,
+            collections: false,
         })
         .unwrap(),
     );

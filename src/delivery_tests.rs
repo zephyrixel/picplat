@@ -1138,3 +1138,64 @@ async fn gallery_batch_status_covers_shared_blobs_and_missing_jobs() {
         );
     }
 }
+
+#[tokio::test]
+async fn interaction_writes_share_peer_limits_across_targets_but_reads_stay_available() {
+    let (state, _) = state(config()).await;
+    let app = router(state);
+    let id = Uuid::from_u128(2);
+    let path = format!("/api/media/{id}");
+    let visitor = "test-visitor-00000";
+    let peer = |ip| axum::extract::ConnectInfo(std::net::SocketAddr::from(([192, 0, 2, ip], 4000)));
+    let like = |ip| {
+        Request::put(format!("{path}/like"))
+            .header("x-visitor-token", visitor)
+            .extension(peer(ip))
+    };
+    for _ in 0..60 {
+        let result = json_body(send(&app, like(1)).await).await;
+        assert_eq!(result["like_count"], 1);
+    }
+    assert_eq!(
+        send(&app, like(1)).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(send(&app, like(2)).await.status(), StatusCode::OK);
+    let post = |url| {
+        Request::post(url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(peer(1))
+            .body(Body::from(r#"{"body":"test"}"#))
+            .unwrap()
+    };
+    for _ in 0..12 {
+        assert_eq!(
+            app.clone()
+                .oneshot(post(format!("{path}/comments")))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CREATED
+        );
+    }
+    let limited = app
+        .clone()
+        .oneshot(post(format!("/api/collections/{id}/comments")))
+        .await
+        .unwrap();
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers()[header::RETRY_AFTER], "60");
+    let result = json_body(
+        send(
+            &app,
+            Request::get(format!("{path}/comments"))
+                .header("x-visitor-token", visitor)
+                .extension(peer(1)),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(result["liked"], true);
+    assert_eq!(result["comment_count"], 12);
+    assert!(!result.to_string().contains("token"));
+}

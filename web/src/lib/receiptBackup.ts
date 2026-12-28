@@ -1,5 +1,5 @@
 import * as v from 'valibot'
-import { mediaKinds, type UploadReceipt } from '../types'
+import { mediaKinds, type CollectionReceipt, type UploadReceipt } from '../types'
 import { mediaFormats } from './mediaFormats'
 import { validName, validTags } from './metadata'
 
@@ -24,9 +24,10 @@ function deliveryPath(value: string, path: string) {
   return path + url.search
 }
 
+const token = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{43}$/))
 const receiptSchema = v.pipe(
   v.object({
-    management_token: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{43}$/)),
+    management_token: token,
     media: v.object({
       id: v.pipe(v.string(), v.uuid()),
       display_name: v.pipe(v.string(), v.check(validName)),
@@ -42,11 +43,14 @@ const receiptSchema = v.pipe(
       kind: v.optional(v.picklist(mediaKinds), 'image'),
       duration: v.optional(v.nullable(v.pipe(v.number(), v.finite(), v.minValue(0))), null),
       size: integer,
+      like_count: v.optional(integer, 0),
+      comment_count: v.optional(integer, 0),
       width: v.nullable(integer),
       height: v.nullable(integer),
       expires_at: v.optional(v.pipe(integer, v.maxValue(8640000000000))),
-      url: v.string(),
-      download_url: v.string(),
+      // Pending and rejected receipts have no delivery links.
+      url: v.optional(v.string(), ''),
+      download_url: v.optional(v.string(), ''),
       thumbnail_url: v.optional(v.string()),
       variant_url: v.optional(v.string()),
       preview_url: v.optional(v.string()),
@@ -62,8 +66,12 @@ const receiptSchema = v.pipe(
   v.transform((receipt): UploadReceipt => {
     const media = receipt.media
     const path = '/i/' + media.id
-    media.url = deliveryPath(media.url, path)
-    media.download_url = deliveryPath(media.download_url, path)
+    if (media.moderation_status === 'approved') {
+      media.url = deliveryPath(media.url, path)
+      media.download_url = deliveryPath(media.download_url, path)
+    } else if (media.url || media.download_url || media.thumbnail_url || media.preview_url || media.variant_url) {
+      throw new Error('Unapproved media cannot have delivery links')
+    }
     if (media.thumbnail_url !== undefined) media.thumbnail_url = deliveryPath(media.thumbnail_url, path)
     if (media.preview_url !== undefined) media.preview_url = deliveryPath(media.preview_url, path)
     if (media.variant_url !== undefined) media.variant_url = deliveryPath(media.variant_url, '/v/' + media.id)
@@ -80,12 +88,29 @@ export async function readBackup(file: File) {
     version: v.literal(1),
     origin: v.literal(location.origin),
     receipts: v.array(receiptSchema),
+    collections: v.optional(
+      v.array(
+        v.object({
+          id: v.pipe(v.string(), v.uuid()),
+          title: v.pipe(
+            v.string(),
+            v.check((title) => !!title.trim() && Array.from(title).length <= 120 && !/\p{Cc}/u.test(title)),
+          ),
+          management_token: token,
+        }),
+      ),
+      [],
+    ),
   })
-  return v.parse(schema, JSON.parse(await file.text())).receipts
+  return v.parse(schema, JSON.parse(await file.text()))
 }
 
-export function downloadBackup(receipts: UploadReceipt[]) {
-  const data = JSON.stringify({ version: 1, origin: location.origin, receipts }, null, 2)
+export function downloadBackup(receipts: UploadReceipt[], collections: CollectionReceipt[]) {
+  const data = JSON.stringify(
+    { version: 1, origin: location.origin, receipts, collections: collections.length ? collections : undefined },
+    null,
+    2,
+  )
   const link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }))
   link.download = 'picplat-' + new Date().toISOString().slice(0, 10) + '.json'

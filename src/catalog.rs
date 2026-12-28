@@ -2,13 +2,17 @@
 //! Keep their existing files and write lifetimes independent. No connection,
 //! transaction or SQL type leaves this module.
 mod access;
+mod collections;
 mod jobs;
 mod migration;
 mod search;
+mod social;
 
 pub use access::{AccessCounts, AccessStore};
+pub use collections::{Collection, CollectionEdit};
 pub use jobs::{JobStore, TranscodeJob, TranscodeStatus};
 pub use search::{Search, SearchError};
+pub use social::{CommentInput, CommentQuery, Target};
 
 use crate::model::{Blob, Kind, Media, Metadata, ModerationStatus, MultipartSession, Visibility};
 use keyed_lock::r#async::KeyedLock;
@@ -30,6 +34,18 @@ pub struct CatalogStore {
     writes: KeyedLock<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum CommunityError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("记录不存在或不可用")]
+    Missing,
+    #[error("令牌无效")]
+    Forbidden,
+    #[error("公开集合将公开未列出资源的存在，请先确认")]
+    ConfirmExposure,
+}
+
 pub struct ExpiredSession {
     pub created_at: String,
     pub id: String,
@@ -39,7 +55,12 @@ pub struct ExpiredSession {
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct CatalogReport {
     pub id: i64,
-    pub media_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_body: Option<String>,
     pub reason: String,
     pub created_at: String,
 }
@@ -52,15 +73,30 @@ fn enum_error(index: usize, value: &str, expected: &'static str) -> rusqlite::Er
     )
 }
 
-fn media_row(row: &Row<'_>) -> rusqlite::Result<Media> {
-    let tags = serde_json::from_str(row.get_ref(3)?.as_str()?).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
-    })?;
-    let visibility = match row.get_ref(2)?.as_str()? {
+fn counts_row(row: &Row<'_>) -> rusqlite::Result<crate::model::Counts> {
+    Ok(crate::model::Counts {
+        like_count: row.get("like_count")?,
+        comment_count: row.get("comment_count")?,
+    })
+}
+
+fn tags_row(row: &Row<'_>, index: usize) -> rusqlite::Result<Vec<String>> {
+    serde_json::from_str(row.get_ref(index)?.as_str()?).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+fn visibility_row(row: &Row<'_>, index: usize) -> rusqlite::Result<Visibility> {
+    Ok(match row.get_ref(index)?.as_str()? {
         "public" => Visibility::Public,
         "unlisted" => Visibility::Unlisted,
-        other => return Err(enum_error(2, other, "visibility")),
-    };
+        other => return Err(enum_error(index, other, "visibility")),
+    })
+}
+
+fn media_row(row: &Row<'_>) -> rusqlite::Result<Media> {
+    let tags = tags_row(row, 3)?;
+    let visibility = visibility_row(row, 2)?;
     let moderation = row.get_ref(6)?.as_str()?;
     let moderation_status = ModerationStatus::parse(moderation)
         .ok_or_else(|| enum_error(6, moderation, "moderation_status"))?;
@@ -76,6 +112,7 @@ fn media_row(row: &Row<'_>) -> rusqlite::Result<Media> {
         moderation_status,
         legacy_key: row.get(7)?,
         blob: blob_row(row, 8)?,
+        counts: counts_row(row)?,
     })
 }
 
@@ -396,13 +433,15 @@ impl CatalogStore {
         let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
         self.read()?
             .prepare_cached(
-                "SELECT id,media_id,reason,created_at FROM reports
-                 ORDER BY id DESC LIMIT ?",
+                "SELECT r.id,r.media_id,r.reason,r.created_at,r.comment_id,c.body FROM reports r
+                 LEFT JOIN comments c ON c.id=r.comment_id ORDER BY r.id DESC LIMIT ?",
             )?
             .query_map([limit], |row| {
                 Ok(CatalogReport {
                     id: row.get(0)?,
                     media_id: row.get(1)?,
+                    comment_id: row.get(4)?,
+                    comment_body: row.get(5)?,
                     reason: row.get(2)?,
                     created_at: row.get(3)?,
                 })
@@ -477,3 +516,6 @@ impl CatalogStore {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod community_tests;

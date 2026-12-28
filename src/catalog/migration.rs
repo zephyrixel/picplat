@@ -47,7 +47,7 @@ fn stage_legacy(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 pub(super) fn upgrade(db: &mut Connection) -> Result<()> {
     let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -60,18 +60,28 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<()> {
     }
 
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    stage_legacy(&tx)?;
-    let existing = has_table(&tx, "media")?;
+    if version < 3 {
+        upgrade_to_v3(&tx, version)?;
+    }
+    tx.execute_batch(include_str!("community.sql"))?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn upgrade_to_v3(tx: &Connection, version: u32) -> Result<()> {
+    stage_legacy(tx)?;
+    let existing = has_table(tx, "media")?;
     if existing {
-        if !has_column(&tx, "blobs", "kind")? {
+        if !has_column(tx, "blobs", "kind")? {
             tx.execute_batch("ALTER TABLE blobs ADD COLUMN kind TEXT DEFAULT 'image';")?;
         }
-        if !has_column(&tx, "blobs", "duration")? {
+        if !has_column(tx, "blobs", "duration")? {
             tx.execute_batch("ALTER TABLE blobs ADD COLUMN duration REAL;")?;
         }
         // The intermediate v2 schema used UUIDs for tag links and did not
         // record tag order. Feed its links through the same v1 conversion.
-        if version == 2 && !has_column(&tx, "media", "tags")? {
+        if version == 2 && !has_column(tx, "media", "tags")? {
             tx.execute_batch(
                 "ALTER TABLE media ADD COLUMN tags TEXT;
                  UPDATE media SET tags=(
@@ -100,8 +110,6 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<()> {
     if version == 1 {
         tx.execute("INSERT INTO catalog_state VALUES('imported')", [])?;
     }
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    tx.commit()?;
     Ok(())
 }
 

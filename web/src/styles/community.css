@@ -1,0 +1,100 @@
+.activity-counts, .activity-counts span, .collection-meta {
+  @apply flex items-center gap-1.5 text-muted;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.activity-counts { gap: 14px; margin-bottom: 12px }
+.activity-counts svg { color: var(--sage) }
+.tile-labels span { @apply max-w-full truncate rounded-full bg-wash px-2 py-1 text-sage; font-size: 12px }
+.collections h2, .saved-collections h2 { font-size: 24px }
+.saved-collections, .collection-form {
+  @apply mb-7 rounded-petal border border-line bg-paper p-5;
+}
+.saved-collections > div, .collection-actions, .curate, .discussion-head, .comment-actions, .reply-target {
+  @apply flex flex-wrap items-center gap-2;
+}
+.saved-collections > div { margin-top: 12px }
+.saved-collections a { max-width: 100% }
+.saved-collections svg { flex: none }
+.collection-form { @apply grid gap-4; font-size: 14px }
+.collection-form label > .field { margin-top: 6px }
+.collection-form textarea, .comment-form textarea { resize: vertical; min-height: 72px }
+.collection-form p:not(.error-text), .curate p:not(.error-text) { color: var(--muted); font-size: 13px }
+.collection-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 255px), 1fr));
+  gap: 18px;
+  margin-bottom: 24px;
+}
+.collection-card { padding: 22px; overflow-wrap: anywhere }
+.collection-card h3 { margin: 12px 0 6px; font-size: 24px }
+.collection-card a::after { content: ''; position: absolute; inset: 0 }
+.collection-card a:hover, .collection-back:hover { text-decoration: underline }
+.collection-card p, .collection-description { white-space: pre-wrap; line-height: 1.65; margin-bottom: 16px }
+.collection-card p { @apply line-clamp-3 text-muted; font-size: 14px }
+.collection-card .tile-labels button { position: relative }
+.collection-card .activity-counts { margin-block: auto 0 }
+.collection-back { display: inline-block; color: var(--sage); font-size: 14px; margin-bottom: 18px }
+.collection-page :is(h1, .collection-description) { overflow-wrap: anywhere }
+.collection-actions { flex-shrink: 0 }
+.collection-item { @apply flex min-w-0 flex-col }
+.collection-item .tile { flex: 1 }
+.item-actions { @apply mt-1 flex items-center justify-center gap-1 text-muted; font-size: 13px }
+.item-actions button { font-size: 12px; padding: 6px }
+.curate { @apply mb-5 rounded-field bg-wash p-4 }
+.curate .field { flex: 1 1 180px }
+.curate input.field { flex-grow: 2 }
+.curate p { width: 100% }
+.modal > .curate { margin: 0 20px 16px }
+.modal > .collection-form { margin-inline: 14px; overflow-wrap: anywhere }
+.modal > .ghost-btn { margin: 0 12px 12px }
+
+.discussion {
+  @apply mx-auto mt-4 border-t border-line pt-5;
+  max-width: 780px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.modal .discussion { margin-top: 0; padding: 16px 20px }
+.discussion-head { gap: 12px; margin-bottom: 14px }
+.discussion-head select { width: auto; margin-left: auto; font-size: 13px }
+.like-btn[aria-pressed=true] { color: var(--clay); background: var(--sand); border-color: transparent }
+.comment-form { @apply mb-4 grid gap-2 }
+.comment-actions input { flex: 1 1 140px }
+.comment-actions .small-btn { margin-left: auto }
+.comment-actions .ghost-btn { padding: 4px 8px; min-height: 32px; font-size: 12px }
+.comment-list li { border-top: 1px solid var(--line); padding-block: 14px 6px }
+.comment-meta { @apply flex flex-wrap items-baseline justify-between gap-2 }
+.comment-meta time { color: var(--muted); font-size: 12px }
+.comment-list li > p { white-space: pre-wrap; margin-block: 8px; line-height: 1.6 }
+.reply-target, .comment-list blockquote {
+  @apply mt-2 border-l-2 border-sage bg-wash px-3 py-2 text-muted;
+  font-size: 13px;
+}
+.reply-target span { flex: 1; min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+.reply-target button { min-height: 28px; font-size: 12px }
+@media (max-width: 1080px) {
+  .topbar nav a { padding-inline: 10px; gap: 5px }
+}
+@media (max-width: 940px) {
+  .topbar nav { order: 3; width: 100% }
+  .topbar nav a { flex: 1; padding-inline: 4px }
+}
+@media (max-width: 580px) {
+  .topbar nav a:lang(en) svg { display: none }
+  .topbar nav a { padding-inline: 2px }
+  .collections .library-tools { grid-template-columns: minmax(0, 1fr) }
+  .collection-form, .saved-collections, .curate { padding: 14px }
+  .collection-form .media-fields { flex-direction: column; align-items: stretch }
+  .collection-form .tags-field { flex-basis: auto }
+  .modal .discussion { padding: 14px }
+  .modal > .curate { margin-inline: 14px }
+  .discussion-head { gap: 8px }
+  .discussion-head select { margin-left: 0 }
+  .curate .field { flex-basis: 100% }
+  .curate button { width: 100% }
+}
+@media (max-width: 400px) {
+  .topbar nav { display: grid; grid-template-columns: repeat(2, 1fr); border-radius: var(--radius-field) }
+  .topbar nav a { padding: 7px 2px }
+}

@@ -3,10 +3,13 @@ import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle'
 import { XIcon } from '@phosphor-icons/react/X'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState } from 'react'
-import type { MediaItem } from '../types'
+import { AddToCollection } from './AddToCollection'
+import { Discussion } from './Discussion'
+import type { Receipts } from '../hooks/useReceipts'
+import type { Counts, MediaItem } from '../types'
 import { formatBytes, formatDate, formatDuration, previewLink } from '../utils'
 import { ReportForm } from './ReportForm'
-import { CopyMenu } from './CopyMenu'
+import { copyLink, CopyMenu } from './CopyMenu'
 import { AudioCover } from './Thumbnail'
 
 function stopOnUnmount(player: HTMLMediaElement | null) {
@@ -52,7 +55,19 @@ function MediaPreview({ item }: { item: MediaItem }) {
   )
 }
 
-export function Lightbox({ item, canReport, onClose }: { item: MediaItem; canReport: boolean; onClose: () => void }) {
+export function Lightbox({
+  item,
+  canReport,
+  receipts,
+  onCounts,
+  onClose,
+}: {
+  item: MediaItem
+  canReport: boolean
+  receipts: Receipts
+  onCounts: (counts: Counts) => void
+  onClose: () => void
+}) {
   const { t } = useTranslation()
   const closeRef = useRef<HTMLButtonElement>(null)
 
@@ -109,8 +124,13 @@ export function Lightbox({ item, canReport, onClose }: { item: MediaItem; canRep
             <DownloadSimpleIcon size={16} />
             {t('share.download')}
           </a>
+          <button className="ghost-btn" onClick={() => copyLink(location.origin + '/#media/' + item.id, 'social.link')}>
+            {t('social.copy')}
+          </button>
           {canReport && <ReportForm id={item.id} onSent={onClose} />}
         </div>
+        <AddToCollection item={item} receipts={receipts} />
+        <Discussion item={item} target="media" onCounts={onCounts} />
       </div>
     </div>
   )

@@ -1,9 +1,9 @@
 import { multipartProgress } from './lib/uploadQueuePersistence'
 import { ApiError, isAborted } from './lib/apiError'
 import { fileKind } from './lib/mediaFormats'
-import type { GalleryPage, MediaItem, MediaChanges, UploadOptions, UploadReceipt, SortMode } from './types'
+import type { Page, MediaItem, MediaChanges, UploadOptions, UploadReceipt, SortMode } from './types'
 
-async function request(path: string, init?: RequestInit) {
+export async function request(path: string, init?: RequestInit) {
   const response = await fetch(path, { ...init, cache: 'no-store' }).catch((error) => {
     if (init?.signal?.aborted) throw error
     throw new ApiError('network')
@@ -12,7 +12,7 @@ async function request(path: string, init?: RequestInit) {
   return response
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await request(path, init)
   return response.json().catch(() => {
     throw new ApiError('invalidResponse')
@@ -26,7 +26,7 @@ export function getMedia(id: string, receipt?: UploadReceipt) {
 }
 
 // Keep token-bearing requests on this origin, including after redirects.
-function managementOptions(receipt: UploadReceipt) {
+export function managementOptions(receipt: { management_token: string }) {
   return { headers: { 'X-Management-Token': receipt.management_token }, redirect: 'error' } as const
 }
 
@@ -44,8 +44,8 @@ export async function deleteMedia(receipt: UploadReceipt) {
   await request(mediaPath(receipt.media.id), { ...managementOptions(receipt), method: 'DELETE' })
 }
 
-export async function reportMedia(id: string, reason: string) {
-  await request(mediaPath(id) + '/report', {
+export async function report(id: string, reason: string, kind: 'media' | 'comments') {
+  await request('/api/' + kind + '/' + encodeURIComponent(id) + '/report', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reason }),
@@ -98,11 +98,12 @@ export async function uploadFile(
 ): Promise<UploadReceipt> {
   const policy = await loadUploadPolicy()
   const kind = fileKind(file)
-  const max = kind === 'video'
-    ? policy.max_video_upload_bytes
-    : kind === 'audio'
-      ? policy.max_audio_upload_bytes
-      : policy.max_upload_bytes
+  const max =
+    kind === 'video'
+      ? policy.max_video_upload_bytes
+      : kind === 'audio'
+        ? policy.max_audio_upload_bytes
+        : policy.max_upload_bytes
   if (file.size > max) throw new ApiError('limit')
   if (file.size >= policy.multipart_threshold_bytes) {
     return uploadMultipartFile(file, options, onProgress, signal)
@@ -213,22 +214,25 @@ async function uploadMultipartFile(
   }
 }
 
-export function listMedia({
-  query = '',
-  sort = 'newest',
-  cursor,
-  limit = 40,
-  tag,
-}: {
-  query?: string
-  sort?: SortMode
-  cursor?: string
-  limit?: number
-  tag?: string
-} = {}): Promise<GalleryPage> {
+export function listPage<T>(
+  kind: string,
+  {
+    query = '',
+    sort = 'newest',
+    cursor,
+    limit = 40,
+    tag,
+  }: {
+    query?: string
+    sort?: SortMode
+    cursor?: string
+    limit?: number
+    tag?: string
+  } = {},
+): Promise<Page<T>> {
   const params = new URLSearchParams({ sort, limit: String(limit) })
   if (query) params.set('q', query)
   if (cursor) params.set('cursor', cursor)
   if (tag) params.set('tag', tag)
-  return requestJson<GalleryPage>(`/api/media?${params}`)
+  return requestJson<Page<T>>(`/api/${kind}?${params}`)
 }

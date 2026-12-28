@@ -1,4 +1,4 @@
-import type { UploadReceipt } from '../types'
+import type { CollectionReceipt, UploadReceipt } from '../types'
 import { parseReceipt } from './receiptBackup'
 import { uploadDatabase } from './uploadDatabase'
 
@@ -20,18 +20,37 @@ export async function forgetReceipt(id: string) {
 
 // Existing records win. Test and insert within one transaction, including
 // duplicates in the file and concurrent imports from another tab.
-export async function mergeReceipts(receipts: UploadReceipt[]) {
+export async function mergeReceipts(receipts: UploadReceipt[], collections: CollectionReceipt[] = []) {
   const db = await uploadDatabase()
-  const tx = db.transaction('receipts', 'readwrite')
-  const existing = new Set(await tx.store.getAllKeys())
-  const additions: UploadReceipt[] = []
+  const tx = db.transaction(['receipts', 'collections'], 'readwrite')
+  const uploads = tx.objectStore('receipts')
+  const sets = tx.objectStore('collections')
+  const [ids, collectionIds] = await Promise.all([uploads.getAllKeys(), sets.getAllKeys()])
+  const known = new Set(ids)
+  const knownCollections = new Set(collectionIds)
+  const inserts = []
   for (const receipt of receipts) {
-    if (existing.has(receipt.media.id)) continue
-    existing.add(receipt.media.id)
-    additions.push(receipt)
+    if (known.has(receipt.media.id)) continue
+    known.add(receipt.media.id)
+    inserts.push(uploads.add(receipt))
   }
-  await Promise.all([...additions.map((entry) => tx.store.add(entry)), tx.done])
-  return additions.length
+  for (const receipt of collections) {
+    if (knownCollections.has(receipt.id)) continue
+    knownCollections.add(receipt.id)
+    inserts.push(sets.add(receipt))
+  }
+  await Promise.all([...inserts, tx.done])
+  return inserts.length
+}
+
+export async function putCollection(receipt: CollectionReceipt) {
+  const db = await uploadDatabase()
+  await db.put('collections', receipt)
+}
+
+export async function forgetCollection(id: string) {
+  const db = await uploadDatabase()
+  await db.delete('collections', id)
 }
 
 const legacyPrefix = 'picplat-media:'
@@ -59,6 +78,8 @@ export async function loadReceipts() {
   for (const { media } of receipts) {
     media.kind ??= 'image'
     media.duration ??= null
+    media.like_count ??= 0
+    media.comment_count ??= 0
   }
-  return receipts
+  return { receipts, collections: await db.getAll('collections') }
 }

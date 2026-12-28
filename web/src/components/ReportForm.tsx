@@ -1,11 +1,11 @@
 import { FlagIcon } from '@phosphor-icons/react/Flag'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { reportMedia } from '../api'
+import { report } from '../api'
 import { errorCode, type ErrorCode } from '../lib/apiError'
 import { notify } from './Toast'
 
-export function ReportForm({ id, onSent }: { id: string; onSent: () => void }) {
+export function ReportForm({ id, comment = false, onSent }: { id: string; comment?: boolean; onSent?: () => void }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
@@ -19,8 +19,11 @@ export function ReportForm({ id, onSent }: { id: string; onSent: () => void }) {
     setBusy(true)
     setError(undefined)
     try {
-      await reportMedia(id, reason.trim())
-      onSent()
+      await report(id, reason.trim(), comment ? 'comments' : 'media')
+      setOpen(false)
+      setReason('')
+      setBusy(false)
+      onSent?.()
       notify.success('report.sent')
     } catch (e) {
       setError(errorCode(e))
@@ -32,7 +35,7 @@ export function ReportForm({ id, onSent }: { id: string; onSent: () => void }) {
     return (
       <button className="ghost-btn" onClick={() => setOpen(true)}>
         <FlagIcon size={16} />
-        {t('report.open')}
+        {t(comment ? 'social.report' : 'report.open')}
       </button>
     )
 
@@ -49,7 +52,7 @@ export function ReportForm({ id, onSent }: { id: string; onSent: () => void }) {
           placeholder={t('report.hint')}
         />
       </label>
-      <p>{t('report.confirm')}</p>
+      <p>{t(comment ? 'social.confirmReport' : 'report.confirm')}</p>
       {error && (
         <p role="alert" className="error-text">
           {t(`errors.${error}`)}

@@ -6,6 +6,8 @@ Picplat 是一个无需注册的公共图床，也支持上传音频和视频。
 
 每次上传只返回一次管理令牌。浏览器默认将上传回执保存在同源 IndexedDB 的 `receipts` 对象存储中，包含图片信息、链接和管理令牌。请在清理站点数据或更换设备前导出重要回执，之后可导入备份恢复管理权限。上传者可以改名、改标签、切换公开状态，也可以凭管理令牌永久删除自己上传的图片。
 
+集合也有独立回执。浏览器在同一 IndexedDB 的 `collections` 中保存 ID、标题和集合管理令牌。“我的上传”可统一导出、导入两类回执。备份仍为版本 1，新增可选 `collections` 数组，旧备份可直接导入。导入只接受同源数据并跳过本机已有记录。备份含明文令牌，请妥善保管。访客令牌和评论删除令牌只留在当前浏览器。
+
 ## 启动
 
 需要稳定版 Rust、Bun 和可写的数据目录。Playwright 测试还使用 Node.js 24 的 `node:sqlite`。
@@ -35,6 +37,8 @@ cargo run --locked
 | `tags`、`media_tags` | 标签字典及按媒体和位置排列的关联表。`media_tags.media_id` 引用 `media.seq`，`reports.media_id` 仍使用对外 UUID。 |
 | `_media/<id>.json` | 每条 media 一份私有恢复清单，包含 blob 描述、用户元数据和令牌哈希。`x-amz-meta-display-name` 使用 UTF-8 的 Base64URL 无填充编码，改名时同步更新。 |
 | `_thumbs/`、`_variants/` | 按 blob 生成并共享的 WebP 缩略图和参数化变体。转码任务也使用 blob 的存储键。 |
+| `collections`、`collection_items` | 集合元数据及有序收录关系。只保存资源引用。 |
+| `likes`、`comments` | 每行归属一个资源或集合。唯一索引和触发器在同一事务更新榜单计数。 |
 | `reports`、`multipart_sessions` | SQLite 中的举报记录和未完成分片会话。不会随 S3 清单恢复。 |
 
 上传先校验单文件上限，按实际内容识别 JPEG、PNG、WebP 和 GIF。使用 `img-parts` 在容器层剥离 JPEG、PNG、WebP 的 EXIF，再解码验证、计算摘要和大小。GIF 保留动画。EXIF 清理不覆盖所有自定义元数据，也不保证自动纠正拍摄方向。单边解码上限为 16384，解码器内存预算为 128 MiB。
@@ -103,7 +107,7 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 
 | 请求 | 行为 |
 | --- | --- |
-| `GET /api/media` | 只列出公开且审核通过的图片。`q` 匹配名称或标签子串，`tag` 精确筛选。`sort` 可为 `newest`、`oldest`、`largest`。`limit` 默认 40，范围 1–100。返回 `items`、`next_cursor`、`has_more`，下一页沿用筛选和排序并传 `cursor`。 |
+| `GET /api/media` | 只列出公开且审核通过的图片。`q` 匹配名称或标签子串，`tag` 精确筛选。`sort` 可为 `newest`、`oldest`、`largest`、`likes`、`comments`。`limit` 默认 40，范围 1–100。返回 `items`、`next_cursor`、`has_more`，下一页沿用筛选和排序并传 `cursor`。 |
 | `GET /api/media/{id}` | 按 ID 获取已通过审核的单图元数据，包含 `unlisted`。返回网址、尺寸、大小、内容类型、创建时间及可用的转码状态。待审或拒绝的记录只能用该 media 的 `X-Management-Token` 刷新状态，响应不包含任何交付链接。 |
 | `PATCH /api/media/{id}` | 传 `X-Management-Token`，可分别修改 `display_name`、`visibility`、`tags`。空数组清空标签。令牌缺失或错误返回 403。 |
 | `DELETE /api/media/{id}` | 传该 media 的 `X-Management-Token`，永久删除自己的 media。令牌缺失或错误返回 403。删除会使直链和变体返回 404，并在 blob 没有其他引用时回收原图、缩略图和变体。 |
@@ -111,8 +115,49 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 | `POST /api/media/{id}/report` | 传 `{"reason":"举报理由"}`，长度 1–1000 字符。返回 201，仅记录，图片状态不变。 |
 | `DELETE /api/admin/media/{id}` | 仅站长可下架。成功返回 204，源站链接已失效但对象回收待重试时返回 202。 |
 
-站长令牌还可以使用以下审核闭环接口。`GET /api/admin/media` 默认返回 `pending`，通过 `?status=rejected` 或 `?status=approved` 查看其他状态，`limit` 范围为 1–100。`PATCH /api/admin/media/{id}` 传 `{"moderation_status":"approved"}` 或 `{"moderation_status":"rejected"}` 做人工裁决。`GET /api/admin/reports` 返回最新举报的 media ID、理由和时间。审核接口返回的 pending/rejected 记录只含元数据，避免把不可用的分享操作展示给管理端。迟到的审核 webhook 不会覆盖已经完成的人工裁决。
+站长令牌还可以使用以下审核闭环接口。`GET /api/admin/media` 默认返回 `pending`，通过 `?status=rejected` 或 `?status=approved` 查看其他状态，`limit` 范围为 1–100。`PATCH /api/admin/media/{id}` 传 `{"moderation_status":"approved"}` 或 `{"moderation_status":"rejected"}` 做人工裁决。`GET /api/admin/reports` 返回最新举报的媒体或评论 ID、理由和时间，评论举报也含被举报的正文。审核接口返回的 pending/rejected 记录只含元数据，避免把不可用的分享操作展示给管理端。迟到的审核 webhook 不会覆盖已经完成的人工裁决。
 队列条目还提供 `admin_content_url`。请求该地址时带 `X-Admin-Token` 可读取待审或拒绝媒体的原件，响应 `private, no-store`，普通 `/i/` 和 `/v/` 交付仍拒绝未审核媒体。
+
+### 集合与策展
+
+打开“集合”新建集合，或在资源预览中选择已有集合。集合页 `/c/{id}` 支持粘贴资源直链、选择本机上传、上下移动条目及复制每项的独立直链。部署在反向代理后时，将 `/c/` 转发到 Picplat 或让该路径返回应用的 `index.html`。文件直链 `/i/{id}` 仍交付原文件。分享讨论时请复制预览中的 `/#media/{id}` 链接。
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/collections` | JSON 传 `title`（1–120 字）、可选 `description`（最多 2000 字）、`tags`（同资源）、`visibility`（默认 `unlisted`）和 `items`（默认空）。201 返回 `{collection, management_token}`。 |
+| `GET /api/collections` | 只列出公开集合，含简介、标签、`item_count` 和互动计数。`q` 搜索标题、简介或标签子串，`tag` 精确筛选。分页与图库相同，排序支持 `newest`、`likes`、`comments` 和 `oldest`。 |
+| `GET /api/collections/{id}` | 包含未列出集合。返回集合（含相对链接 `url`）及按顺序排列的 `items`，每项都是与资源详情相同的视图，沿用签名、缩略图和下载链接策略。 |
+| `PATCH /api/collections/{id}` | 用集合的 `X-Management-Token`，只传需要修改的字段。传 `items` 时按数组完整替换顺序，空数组清空。返回更新后的详情。 |
+| `DELETE /api/collections/{id}` | 用集合的 `X-Management-Token` 删除集合、收录关系及其互动。资源本身、资源上的互动和直链保留。 |
+
+例如，以下请求创建一个未列出集合，依次收录他人的公开资源和自己的未列出资源。
+```json
+{
+  "title": "沿海日记",
+  "description": "清晨的海与山",
+  "tags": ["旅行"],
+  "items": [
+    {"media_id": "公开资源 ID"},
+    {"media_id": "我的未列出资源 ID", "management_token": "该资源的上传令牌"}
+  ]
+}
+```
+
+每个集合可收录 0–100 个不同的已审核通过资源。首次收录未列出资源需验证它的上传令牌。**加入公开集合会公开该资源的存在和直链**，但资源仍不进入公共图库。新收录此类资源到公开集合，或把含此类资源的集合改为公开，需明确传 `confirm_unlisted: true`，否则返回 409。已收录项调整顺序无需重传令牌。资源被删除、撤回公开或审核下架时，同一事务解除相应收录关系，重新公开也不会自动恢复。
+
+### 匿名点赞和评论
+
+下表的 `{target}` 可替换为 `media/{id}` 或 `collections/{id}`。未列出内容可经链接互动，始终不参与公开列表排序。API 的资源和集合均含 `like_count`、`comment_count`，后者包含回复。两个公开列表都采用游标分页，热度相同时按创建时间和 ID 降序。游标绑定列表、排序、搜索词、标签和页大小。计数是实时的，翻页期间热度变动的条目可能跨越游标，刷新可获得最新排名。
+
+| 接口 | 行为 |
+| --- | --- |
+| `PUT` / `DELETE /api/{target}/like` | 传随机 `X-Visitor-Token`（16–128 字节）点赞或取消。重复请求幂等，返回 `liked` 和两项计数。 |
+| `GET /api/{target}/comments` | `sort=newest\|oldest`，`limit` 默认 30，范围 1–100，继续加载传 `cursor=上一页的 next_cursor`。返回 `items`、`next_cursor`、两项计数及当前访客的 `liked`（无访客令牌时为 false）。 |
+| `POST /api/{target}/comments` | JSON 传 `body`（去首尾空白后 1–1000 字，最多两个链接），可选 `nickname`（最多 32 字，不含链接）及 `parent_id`（同一对象的顶层评论）。201 返回 `{id, management_token}`。 |
+| `DELETE /api/comments/{id}` | 传该评论的 `X-Management-Token`。删除后其回复保留为顶层评论，原文和引用消失。 |
+| `POST /api/comments/{id}/report` | 传 `{"reason":"…"}`，沿用资源举报限制。站长经 `GET /api/admin/reports` 查看 `comment_id`、`comment_body` 和理由，用 `DELETE /api/admin/comments/{id}` 下架。两者均需 `X-Admin-Token`。 |
+
+浏览器在本地保存访客令牌和本人评论的删除令牌。服务端只存令牌的 SHA-256 哈希，按目标和访客哈希去重。更换浏览器或清除数据会更换访客身份。除普通 API 限速外，点赞与取消合计每 IP 每分钟 60 次，发评论与回复合计每 IP 每分钟 12 次，资源和集合共用相应额度。
 
 ### 分片续传
 
@@ -135,7 +180,7 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 
 - 图片上限 `MAX_UPLOAD_BYTES` 默认 10 MiB，音频上限 `MAX_AUDIO_UPLOAD_BYTES` 默认 64 MiB，视频上限 `MAX_VIDEO_UPLOAD_BYTES` 默认 256 MiB，分片阈值和块大小默认 8 MiB。网页从 `GET /api/health` 读取这些限制后预检文件并选择上传接口。`RATE_LIMIT_UPLOAD_PER_MINUTE` 和 `RATE_LIMIT_API_PER_MINUTE` 对连接来源 IP 分别限速，默认每分钟 30 次初始化、普通上传和完成请求，以及 120 次分片请求。设 0 可关闭对应限制。超限返回 429 和 `Retry-After: 60`。服务不信任任意转发头，代理后所有连接可能共享代理 IP，请在可信入口同步限制真实客户端及变体流量。
 - `MODERATION_WEBHOOK_URL` 接收 `event=upload`、blob 存储键 `key`、`sha256`、`size`、`content_type`、`width`、`height`。返回 JSON `status` 为 `approved`、`pending` 或 `rejected`。异步默认待审，失败保持待审。同步模式 `MODERATION_SYNC=true` 拒绝返回 422，钩子异常返回 502。未通过审核的图片不能进入图库或经直链读取。
-- 设置随机 `ADMIN_TOKEN` 才会注册站长接口，请求头为 `X-Admin-Token`。可在 catalog 执行 `SELECT media_id,reason,created_at FROM reports ORDER BY id DESC;` 查看举报。启用 `ACCESS_STATS_ENABLED` 后，站长可用 `GET /api/admin/stats` 或 `?id=…` 查看成功的原图和变体 GET 次数。缩略图和 HEAD 不计入。
+- 设置随机 `ADMIN_TOKEN` 才会注册站长接口，请求头为 `X-Admin-Token`。可在 catalog 执行 `SELECT media_id,comment_id,reason,created_at FROM reports ORDER BY id DESC;` 查看举报。启用 `ACCESS_STATS_ENABLED` 后，站长可用 `GET /api/admin/stats` 或 `?id=…` 查看成功的原图和变体 GET 次数。缩略图和 HEAD 不计入。
 - `THUMBNAIL_MAX_DIMENSION` 控制缩略图长边，默认 640。`WATERMARK_SCOPE` 可设为 `off`、`direct`、`variants` 或 `both`，文字水印需提供可读字体文件。变更水印后清理相关衍生缓存。
 - `GET /api/health` 提供 S3 就绪状态、上传限制和处理配置。`/metrics` 暴露 Prometheus 请求量和延迟，按路由模板聚合。生产环境建议仅向监控系统开放。响应有 `X-Request-ID`，日志为 JSON。
 
@@ -143,11 +188,13 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 
 ### 已经有 `blobs` 和 `media` 表的站点
 
-**目录 v3 是单向升级。** 媒体 ID、管理令牌、HTTP API 和 S3 清单格式保持不变。旧程序和直接查询 `media.tags`、用十六进制文本关联 `media.blob_id` 的脚本不兼容。v3 用整数关联表，按上传顺序保存标签，两种哈希在库内各占 32 字节。只读查询可以使用 `media_details` 视图，避免导出其中的管理令牌哈希。
+**目录 v4 是单向升级。** 启动时在一个事务中自动迁移。v3 直接增加集合、条目、点赞、评论、计数及排序索引，并保留原举报 ID 和内容，扩展举报表以支持评论。旧资源计数从零开始。媒体 ID、管理令牌和 S3 清单格式保持不变。集合、互动和举报只存在目录库，必须备份该库才能恢复。
+
+v3 之前的数据库会先执行原有升级。旧程序和直接查询 `media.tags`、用十六进制文本关联 `media.blob_id` 的脚本不兼容。v3 用整数关联表，按上传顺序保存标签，两种哈希在库内各占 32 字节。只读查询可以使用 `media_details` 视图，避免导出其中的管理令牌哈希。
 
 1. 停止所有 Picplat 进程和写入，备份同一时间点的专用桶、目录库、转码队列和已启用的统计库。下面以默认目录和 SQLite 命令行为例。按实际配置修改路径，保管好备份。不要单独复制带有未合并 WAL 的主文件。
 2. 保留原来的 `CATALOG_DB_PATH` 和 S3 配置，启动**一个**新版进程。表、有效举报、标签和搜索索引在一个事务中迁移。未启用自动回收的旧库还要执行一次 `VACUUM`，需要为新旧表、WAL 和临时副本预留磁盘空间。首次启动会比日常启动慢。表迁移失败会回滚，若后续空间整理中断，处理磁盘问题后重启会重试。
-3. 对照备份检查媒体数、几个旧链接和回执，确认能编辑、搜索和继续分片上传。版本应为 `3`，`auto_vacuum` 为 `2`，完整性检查返回 `ok`，外键检查无结果。完整性检查会读全库，宜在维护窗口执行。
+3. 对照备份检查媒体数、几个旧链接和回执，确认能编辑、搜索和继续分片上传。版本应为 `4`，`auto_vacuum` 为 `2`，完整性检查返回 `ok`，外键检查无结果。完整性检查会读全库，宜在维护窗口执行。
 4. 如需回退，停服并恢复配套的旧库、桶快照及旧程序。不要直接降低 `user_version`。如果升级后已经接收写入，回滚前先保存这些变更。
 
 ```sh
@@ -168,13 +215,13 @@ sqlite3 -readonly data/picplat-catalog.sqlite \
 
 - 已完成初始化的 v1 目录直接本地升级。图片专用旧表会补齐媒体类型和时长。v2 试验版没有保存标签位置，升级时按旧标签 ID 排列。该版本的初始化状态不确定，首次连接 S3 时会核对清单。
 - 本地表版本与 S3 导入完成标记分开记录。未配置 S3 时可以先升级表，配置后再完成导入。导入完成后，日常重启不会逐条读取清单。直接向桶里添加对象不会自动发布。
-- 应用使用随 Rust 依赖编译的 SQLite。手工检查 v3 建议使用启用 FTS5 的 SQLite 3.43 或更高版本。请通过 API 改动数据，以便同时维护搜索索引和 S3 恢复清单。
+- 应用使用随 Rust 依赖编译的 SQLite。手工检查 v4 建议使用启用 FTS5 的 SQLite 3.43 或更高版本。请通过 API 改动数据，以便同时维护搜索索引和 S3 恢复清单。
 
 ### 更早的对象键目录与重建
 
 - 只有 `media.key` 的早期版本会暂存旧目录，首次启动需列举专用桶、读取旧图并写入新的 blob 和清单。预留带宽与额外桶容量，旧分片需重新发起。优先保留手动改名、标签、时间和审核状态，旧名等于键尾时只解析一次 `UUID-文件名`。历史附件以下载方式兼容。
 - 这些历史记录默认为 `unlisted`，没有管理令牌。旧 `/i/{key}` 和 `/v/{key}` 别名仍受审核和下架检查。旧对象留作回滚备份，可能含 EXIF，请保持私有。导入写入 `_media/.initialized` 后才清理暂存表。中断后可继续。
-- **从桶重建**时先停服、备份，将 `CATALOG_DB_PATH` 指向全新文件，用原桶启动。保留 `_media/.initialized`，避免重新导入已下架的历史对象。清单可恢复 ID、显示名、可见性、标签、令牌哈希、审核状态和旧链接。举报及分片会话仅保存在原目录库，统计和转码队列使用各自的数据库。
+- **从桶重建**时先停服、备份，将 `CATALOG_DB_PATH` 指向全新文件，用原桶启动。保留 `_media/.initialized`，避免重新导入已下架的历史对象。清单可恢复 ID、显示名、可见性、标签、令牌哈希、审核状态和旧链接。集合、互动、举报及分片会话仅保存在原目录库，统计和转码队列使用各自的数据库。
 
 ### 性能、保留策略和空间回收
 
@@ -187,7 +234,7 @@ sqlite3 -readonly data/picplat-catalog.sqlite \
 
 ## 代码边界
 
-- `src/catalog.rs` 和 `src/catalog/` 管理全部 SQLite 连接、表结构、迁移与查询。目录、访问统计和缩略图任务分别使用 `CatalogStore`、`AccessStore` 和 `JobStore`。三个文件路径保持独立，沿用 v3 目录。升级本次代码无需搬库或重导数据。
+- `src/catalog.rs` 和 `src/catalog/` 管理全部 SQLite 连接、表结构、迁移与查询。目录、访问统计和缩略图任务分别使用 `CatalogStore`、`AccessStore` 和 `JobStore`。三个文件路径保持独立，目录原地升级至 v4，无需搬库或重导数据。
 - `stats` 聚合访问事件，`transcode` 调度缩略图，`moderation` 调用审核钩子。统计清理通过目录接口分批核对媒体 ID，仅删除失效明细，保留历史总量。队列重启时恢复执行中的任务。
 - `keys` 定义对象键和保留前缀，`storage` 负责 S3 请求、清单编解码及旧对象元数据。`recovery` 通过这些接口协调桶导入和目录检查点。`links` 管理公开 URL、签名和防盗链，`watermark` 供直链、变体和缩略图共用。
 - `web/src/api.ts` 管理 HTTP 路径、令牌请求和传输，`lib` 负责本地持久化与校验，`hooks` 编排状态，`components` 处理输入和通知。分片续传保留原有本地键，只保存会话 ID，恢复时向服务器读取块大小和已完成分片。

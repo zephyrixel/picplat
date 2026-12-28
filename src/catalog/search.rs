@@ -1,4 +1,5 @@
-use super::{media_row, CatalogStore, Media};
+use super::{collections::collection_row, media_row, CatalogStore, Collection, Media};
+use crate::model::Counts;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rusqlite::{params, Connection, Params};
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,8 @@ enum Sort {
     Newest,
     Oldest,
     Largest,
+    Likes,
+    Comments,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -28,7 +31,10 @@ struct Cursor {
     search: Search,
     id: String,
     created_at: String,
-    size: i64,
+    #[serde(alias = "size")]
+    rank: i64,
+    #[serde(default)]
+    collections: bool,
 }
 
 // Avoid sorting all matches of a very common word or tag. Check for a
@@ -95,10 +101,24 @@ fn list_sql<'a>(
         }
         sql.push(')');
     }
+    append_order(&mut sql, sort, after, ranked);
+    Ok((sql, if by_text { phrase } else { q }))
+}
+
+#[derive(Debug)]
+pub enum SearchError {
+    InvalidCursor,
+    UnsupportedSort,
+    Storage(anyhow::Error),
+}
+
+fn append_order(sql: &mut String, sort: Sort, after: bool, ranked: bool) {
     if after {
         sql.push_str(match sort {
             Sort::Newest => " AND (d.created_at,d.id) < (?4,?3)",
             Sort::Oldest => " AND (d.created_at,d.id) > (?4,?3)",
+            Sort::Likes => " AND (d.like_count,d.created_at,d.id) < (?5,?4,?3)",
+            Sort::Comments => " AND (d.comment_count,d.created_at,d.id) < (?5,?4,?3)",
             Sort::Largest if ranked => " AND ranked.size<=?5 AND (ranked.size<?5 OR d.id>?3)",
             Sort::Largest => " AND (d.size<?5 OR (d.size=?5 AND d.id>?3))",
         });
@@ -106,58 +126,109 @@ fn list_sql<'a>(
     sql.push_str(match sort {
         Sort::Newest => " ORDER BY d.created_at DESC,d.id DESC",
         Sort::Oldest => " ORDER BY d.created_at,d.id",
+        Sort::Likes => " ORDER BY d.like_count DESC,d.created_at DESC,d.id DESC",
+        Sort::Comments => " ORDER BY d.comment_count DESC,d.created_at DESC,d.id DESC",
         Sort::Largest if ranked => " ORDER BY ranked.size DESC,d.id",
         Sort::Largest => " ORDER BY d.size DESC,d.id",
     });
     sql.push_str(" LIMIT ?6");
-    Ok((sql, if by_text { phrase } else { q }))
 }
 
-#[derive(Debug)]
-pub enum SearchError {
-    InvalidCursor,
-    Storage(anyhow::Error),
-}
-
-impl CatalogStore {
-    pub fn list(&self, mut search: Search) -> Result<(Vec<Media>, Option<String>), SearchError> {
-        let after = search
-            .cursor
+impl Search {
+    fn after(&mut self, collections: bool) -> Result<Option<Cursor>, SearchError> {
+        self.cursor
             .take()
             .map(|s| {
                 URL_SAFE_NO_PAD
                     .decode(s)
                     .ok()
                     .and_then(|raw| serde_json::from_slice::<Cursor>(&raw).ok())
-                    .filter(|c| c.search == search)
+                    .filter(|c| c.search == *self && c.collections == collections)
                     .ok_or(SearchError::InvalidCursor)
             })
-            .transpose()?;
-        self.page(search, after).map_err(SearchError::Storage)
+            .transpose()
+    }
+}
+
+type Page<T> = (Vec<T>, Option<String>);
+
+trait Listing: Sized {
+    const COLLECTIONS: bool;
+    fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self>;
+    fn key(&self) -> (&str, &str, Counts, i64);
+}
+
+impl Listing for Media {
+    const COLLECTIONS: bool = false;
+    fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        media_row(row)
+    }
+    fn key(&self) -> (&str, &str, Counts, i64) {
+        (&self.id, &self.created_at, self.counts, self.blob.size)
+    }
+}
+
+impl Listing for Collection {
+    const COLLECTIONS: bool = true;
+    fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        collection_row(row)
+    }
+    fn key(&self) -> (&str, &str, Counts, i64) {
+        (&self.id, &self.created_at, self.counts, 0)
+    }
+}
+
+impl CatalogStore {
+    pub fn list(&self, search: Search) -> Result<Page<Media>, SearchError> {
+        self.page(search)
     }
 
-    fn page(
+    pub fn list_collections(&self, search: Search) -> Result<Page<Collection>, SearchError> {
+        if search.sort == Sort::Largest {
+            return Err(SearchError::UnsupportedSort);
+        }
+        self.page(search)
+    }
+
+    fn page<T: Listing>(&self, mut search: Search) -> Result<Page<T>, SearchError> {
+        let after = search.after(T::COLLECTIONS)?;
+        self.query_page(search, after).map_err(SearchError::Storage)
+    }
+
+    fn query_page<T: Listing>(
         &self,
         search: Search,
         after: Option<Cursor>,
-    ) -> anyhow::Result<(Vec<Media>, Option<String>)> {
+    ) -> anyhow::Result<Page<T>> {
         let limit = search.limit.unwrap_or(40).clamp(1, 100);
         let q = search.q.trim();
-        // Names and tags never contain controls. A newline separates fields in
-        // gallery_documents and must not let a match span two distinct tags.
         if q.chars().any(char::is_control) {
             return Ok((Vec::new(), None));
         }
-        // Bind an FTS phrase, escaping embedded quotes. Operators and wildcard
-        // characters in the user's substring have no special meaning.
-        let phrase = if q.chars().nth(2).is_some() {
-            format!("\"{}\"", q.replace('"', "\"\""))
+        let db = self.read()?;
+        let phrase;
+        let (sql, term) = if T::COLLECTIONS {
+            let mut sql =
+                String::from("SELECT d.* FROM collection_details d WHERE d.visibility='public'");
+            if !q.is_empty() {
+                sql.push_str(" AND (instr(lower(d.title),lower(?1)) OR instr(lower(d.description),lower(?1))
+                    OR EXISTS(SELECT 1 FROM json_each(d.tags) WHERE instr(lower(value),lower(?1))))");
+            }
+            if !search.tag.trim().is_empty() {
+                sql.push_str(" AND EXISTS(SELECT 1 FROM json_each(d.tags) WHERE value=?2)");
+            }
+            append_order(&mut sql, search.sort, after.is_some(), false);
+            (sql, q)
         } else {
-            String::new()
+            // FTS operators and wildcard characters are literal in a substring.
+            phrase = if q.chars().nth(2).is_some() {
+                format!("\"{}\"", q.replace('"', "\"\""))
+            } else {
+                String::new()
+            };
+            list_sql(&db, &search, after.is_some(), &phrase)?
         };
         let c = after.as_ref();
-        let db = self.read()?;
-        let (sql, term) = list_sql(&db, &search, after.is_some(), &phrase)?;
         let mut items = db
             .prepare_cached(&sql)?
             .query_map(
@@ -166,26 +237,27 @@ impl CatalogStore {
                     search.tag.trim(),
                     c.map(|v| &v.id),
                     c.map(|v| &v.created_at),
-                    c.map(|v| v.size),
+                    c.map(|v| v.rank),
                     limit + 1
                 ],
-                media_row,
+                T::row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
         let next = if items.len() > limit {
             items.pop();
-            let last = &items[limit - 1];
-            Some(
-                URL_SAFE_NO_PAD.encode(
-                    serde_json::to_vec(&Cursor {
-                        search,
-                        id: last.id.clone(),
-                        created_at: last.created_at.clone(),
-                        size: last.blob.size,
-                    })
-                    .expect("serializable cursor"),
-                ),
-            )
+            let (id, created_at, counts, size) = items[limit - 1].key();
+            let rank = match search.sort {
+                Sort::Likes => counts.like_count,
+                Sort::Comments => counts.comment_count,
+                _ => size,
+            };
+            Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Cursor {
+                search,
+                id: id.to_owned(),
+                created_at: created_at.to_owned(),
+                rank,
+                collections: T::COLLECTIONS,
+            })?))
         } else {
             None
         };

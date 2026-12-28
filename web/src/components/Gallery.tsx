@@ -91,6 +91,8 @@ export function Gallery(props: Props) {
               <option value="newest">{t('gallery.newest')}</option>
               <option value="oldest">{t('gallery.oldest')}</option>
               <option value="largest">{t('gallery.largest')}</option>
+              <option value="likes">{t('gallery.likes')}</option>
+              <option value="comments">{t('gallery.comments')}</option>
             </select>
           </label>
           <button className="icon-btn bordered" onClick={onRefresh} aria-label={t('gallery.refresh')}>

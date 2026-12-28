@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { MediaItem } from '../types'
 import { formatBytes, formatDate, shareLink } from '../utils'
 import { copyLink } from './CopyMenu'
+import { ActivityCounts } from './Counts'
 import { Thumbnail } from './Thumbnail'
 
 export function MediaCard({
@@ -11,7 +12,7 @@ export function MediaCard({
   onTag,
 }: {
   item: MediaItem
-  onTag: (tag: string) => void
+  onTag?: (tag: string) => void
   onOpen: () => void
 }) {
   const { t } = useTranslation()
@@ -25,13 +26,18 @@ export function MediaCard({
         <div className="tile-meta">
           {formatBytes(item.size)} · {formatDate(item.created_at)}
         </div>
+        <ActivityCounts item={item} />
         {item.tags.length > 0 && (
           <div className="tile-labels">
-            {item.tags.map((tag) => (
-              <button key={tag} onClick={() => onTag(tag)} title={t('gallery.filterTag', { tag })}>
-                #{tag}
-              </button>
-            ))}
+            {item.tags.map((tag) =>
+              onTag ? (
+                <button key={tag} onClick={() => onTag(tag)} title={t('gallery.filterTag', { tag })}>
+                  #{tag}
+                </button>
+              ) : (
+                <span key={tag}>#{tag}</span>
+              ),
+            )}
           </div>
         )}
         <button className="copy-mini" onClick={() => copyLink(shareLink(item))}>

@@ -7,6 +7,7 @@ const httpErrors: Record<number, ErrorCode> = {
   400: 'badRequest',
   403: 'forbidden',
   404: 'missing',
+  409: 'exposure',
   413: 'limit',
   415: 'unsupported',
   422: 'rejected',

@@ -41,7 +41,7 @@ fn v1_upgrade_preserves_identity_order_and_shared_references() {
         assert!(query(&store, "review", "").is_empty());
         assert!(query(&store, "private", "").is_empty());
         let db = store.db().unwrap();
-        assert_eq!(count(&db, "PRAGMA user_version"), 3);
+        assert_eq!(count(&db, "PRAGMA user_version"), 4);
         assert_eq!(count(&db, "PRAGMA auto_vacuum"), 2);
         assert_eq!(
             count(
@@ -265,8 +265,8 @@ fn moderation_queue_and_reports_are_bounded_and_ordered() {
     let reports = db.reports(0).unwrap();
     assert_eq!(reports.len(), 1);
     assert_eq!(
-        (&reports[0].media_id, &reports[0].reason),
-        (&"review".to_owned(), &"spam".to_owned())
+        (reports[0].media_id.as_deref(), reports[0].reason.as_str()),
+        (Some("review"), "spam")
     );
 }
 
@@ -290,7 +290,7 @@ fn common_terms_and_rare_filters_preserve_page_boundaries_in_all_orders() {
     .unwrap();
     drop(db);
     let store = CatalogStore::open(file.to_str().unwrap()).unwrap();
-    for sort in ["newest", "oldest", "largest"] {
+    for sort in ["newest", "oldest", "largest", "likes", "comments"] {
         for (q, tag, rare) in [
             ("", "", false),
             ("PHOTO", "热门", false),
@@ -302,7 +302,7 @@ fn common_terms_and_rare_filters_preserve_page_boundaries_in_all_orders() {
                 .filter(|i| i % 10 != 0 && i % 11 != 0 && (!rare || i % 9 == 0))
                 .collect();
             match sort {
-                "newest" => expected.reverse(),
+                "newest" | "likes" | "comments" => expected.reverse(),
                 "largest" => expected.sort_by_key(|i| std::cmp::Reverse(i % 7)),
                 _ => {}
             }
@@ -390,6 +390,6 @@ fn old_access_counts_roll_up_once_and_survive_paged_pruning() {
             3
         );
     }
-    assert_eq!(count(&store.db().unwrap(), "PRAGMA user_version"), 3);
+    assert_eq!(count(&store.db().unwrap(), "PRAGMA user_version"), 4);
     assert_eq!(count(&store.db().unwrap(), "SELECT count(*) FROM sqlite_schema WHERE name IN ('image_access','access_total','transcode_jobs')"), 0);
 }

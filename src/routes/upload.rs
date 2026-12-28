@@ -13,7 +13,6 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::warn;
@@ -145,10 +144,7 @@ async fn publish(
     mut blob: Blob,
     bytes: Option<Bytes>,
 ) -> ApiResult<Json<Value>> {
-    let mut secret = [0u8; 32];
-    getrandom::fill(&mut secret)
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "无法签发管理令牌"))?;
-    let token = URL_SAFE_NO_PAD.encode(secret);
+    let token = super::issue_token()?;
     let _guard = state.catalog.lock_write(blob.key.clone()).await;
     let existing = state.catalog.blob(&blob.sha256).map_err(catalog_failure)?;
     let fresh = existing.is_none();

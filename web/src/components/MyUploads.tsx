@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Receipts } from '../hooks/useReceipts'
 import type { MediaItem } from '../types'
+import { SavedCollections } from './Collections'
 import { BackupActions } from './BackupActions'
 import { ReceiptDialog, type ReceiptAction } from './ReceiptDialog'
 import { ReceiptRow } from './ReceiptRow'
@@ -39,6 +40,7 @@ export function MyUploads({
         <KeyIcon size={19} weight="duotone" />
         {t('local.backupHint')}
       </div>
+      <SavedCollections receipts={receipts} />
       {receipts.loading ? (
         <div className="empty">{t('local.loading')}</div>
       ) : items.length ? (
