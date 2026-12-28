@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import type { UploadReceipt } from '../web/src/types'
 import { expect, image, test } from './fixtures'
-import { expectNoAccountOrDeleteActions, navigate, postImage, storedReceipt } from './upload'
+import { expectNoAccountOrDeleteActions, navigate, postImage, storedReceipt, uploadImage } from './upload'
 
 test('batch settings, five clipboard formats and an unlisted next batch', async ({ page, site, request }) => {
   await page.goto('/')
@@ -68,10 +68,8 @@ test('local token edits persist, control the public view and keep the original l
   const local = page.getByRole('article')
   await expect(local).toHaveCount(1)
   await expect(page.locator('body')).not.toContainText(receipt.management_token)
-  await expectNoAccountOrDeleteActions(page)
   await local.getByRole('button', { name: 'Edit details' }).click()
   const dialog = page.getByRole('dialog')
-  await expectNoAccountOrDeleteActions(page)
   await expect(dialog.getByRole('switch')).not.toBeChecked()
   await dialog.getByRole('switch').check()
   await dialog.getByLabel('Display name').fill('new 景色.png')
@@ -120,6 +118,31 @@ test('local token edits persist, control the public view and keep the original l
     tags: [],
     display_name: 'new 景色.png',
   })
+})
+
+test('my uploads can permanently delete a server file with its management token', async ({ page, request }) => {
+  await page.goto('/')
+  const media = await uploadImage(page)
+  expect((await storedReceipt(page, media.id))?.management_token).toBeTruthy()
+  await navigate(page, 'My uploads')
+  const card = page.getByRole('article')
+  await card.getByText('Delete from server').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('permanently deletes the server file and cannot be undone')
+  await expect(dialog).toContainText('CDN caches may remain until purge or expiry')
+  await dialog.getByText('Cancel').click()
+  await expect(card).toHaveCount(1)
+  const deleted = page.waitForResponse(
+    (response) => response.url().endsWith('/api/media/' + media.id) && response.request().method() === 'DELETE',
+  )
+  await card.getByText('Delete from server').click()
+  await page.getByRole('dialog').getByText('Delete permanently').click()
+  expect((await deleted).status()).toBe(204)
+  await expect(card).toHaveCount(0)
+  expect(await storedReceipt(page, media.id)).toBeUndefined()
+  expect((await request.get('/api/media/' + media.id)).status()).toBe(404)
+  expect((await request.get(media.url)).status()).toBe(404)
+  expect((await request.get(media.variant_url!)).status()).toBe(404)
 })
 
 test('report from the public preview requires a reason and confirmation, without affecting the image', async ({
@@ -172,7 +195,6 @@ test('mobile Chinese controls, keyboard editing and local removal confirmation',
   await navigate(page, '我的上传')
   const entry = page.getByRole('article')
   await expect(entry).toContainText('不公开')
-  await expectNoAccountOrDeleteActions(page)
   await entry.getByText('编辑信息').press('Enter')
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByLabel('显示名称')).toBeFocused()

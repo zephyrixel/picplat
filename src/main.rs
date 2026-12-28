@@ -120,7 +120,10 @@ fn router(app_state: AppState) -> Router {
         usize::try_from(config.largest_upload().saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
     let mut api = Router::new()
         .route("/media", get(media::list))
-        .route("/media/:id", get(media::get).patch(media::patch))
+        .route(
+            "/media/:id",
+            get(media::get).patch(media::patch).delete(media::delete),
+        )
         .route("/media/:id/report", post(media::report));
     if config.admin_token_hash.is_some() {
         api = api

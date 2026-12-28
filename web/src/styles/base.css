@@ -126,6 +126,8 @@ option { background: var(--paper); color: var(--ink) }
   background: var(--bud);
   border-color: var(--rim);
 }
+
+.danger-btn { color: var(--clay); }
 .sort-picker, .language-picker, .search {
   @apply relative inline-flex min-w-0 items-center rounded-full border border-line bg-paper text-sage;
   font-size: 13px;

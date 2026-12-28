@@ -95,7 +95,39 @@ test('unlisted has direct access, secret-scoped edits and no public search footp
   expect(db.prepare('SELECT reason FROM reports WHERE media_id=?').get(media.id)?.reason).toBe('copyright')
   db.close()
   expect((await request.get(media.url)).status()).toBe(200)
-  expect((await request.delete(path, { headers })).status()).toBe(405)
+  expect((await request.delete(path, { headers })).status()).toBe(204)
+  expect((await request.get(media.url)).status()).toBe(404)
+})
+
+test('receipt tokens delete one media reference and reclaim the final shared blob', async ({ request, site }) => {
+  const first = await postImage(request, 'first.png')
+  const second = await postImage(request, 'second.png')
+  expect(await site.s3!.getObjects(bucket, { prefix: '_blobs/' })).toHaveLength(1)
+  expect((await request.get(first.media.variant_url!)).status()).toBe(200)
+
+  expect((await request.delete('/api/media/' + first.media.id)).status()).toBe(403)
+  expect(
+    (
+      await request.delete('/api/media/' + first.media.id, {
+        headers: { 'x-management-token': first.management_token },
+      })
+    ).status(),
+  ).toBe(204)
+  for (const url of [first.media.url, first.media.variant_url!]) expect((await request.get(url)).status()).toBe(404)
+  expect((await request.get(second.media.url)).status()).toBe(200)
+  expect(await site.s3!.getObjects(bucket, { prefix: '_blobs/' })).toHaveLength(1)
+
+  expect(
+    (
+      await request.delete('/api/media/' + second.media.id, {
+        headers: { 'x-management-token': second.management_token },
+      })
+    ).status(),
+  ).toBe(204)
+  expect((await request.get(second.media.url)).status()).toBe(404)
+  expect(await site.s3!.getObjects(bucket, { prefix: '_blobs/' })).toHaveLength(0)
+  expect(await site.s3!.getObjects(bucket, { prefix: '_thumbs/' })).toHaveLength(0)
+  expect(await site.s3!.getObjects(bucket, { prefix: '_variants/' })).toHaveLength(0)
 })
 
 test.describe('takedown and recovery', () => {

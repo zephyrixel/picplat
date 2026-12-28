@@ -2,6 +2,7 @@ import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise'
 import { GlobeHemisphereWestIcon } from '@phosphor-icons/react/GlobeHemisphereWest'
 import { LinkSimpleIcon } from '@phosphor-icons/react/LinkSimple'
 import { PencilSimpleIcon } from '@phosphor-icons/react/PencilSimple'
+import { TrashIcon } from '@phosphor-icons/react/Trash'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api'
@@ -77,6 +78,14 @@ export function ReceiptRow({
         >
           <PencilSimpleIcon size={16} />
           {t('local.edit')}
+        </button>
+        <button
+          className="secondary-btn danger-btn"
+          disabled={!online || busy}
+          onClick={() => onSelect({ receipt, action: 'delete' })}
+        >
+          <TrashIcon size={16} />
+          {t('local.delete')}
         </button>
         <button
           className="icon-btn"

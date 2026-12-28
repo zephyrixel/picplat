@@ -1,6 +1,5 @@
 import { expect, test } from './fixtures'
 import {
-  expectNoAccountOrDeleteActions,
   exportBackup,
   importBackup,
   navigate,
@@ -28,8 +27,7 @@ test('JSON backup is isolated per browser, validated, merged and usable after lo
   const card = page.getByRole('article')
   await card.getByText('Remove local record').click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog).toContainText('The file on the server cannot be deleted')
-  await expectNoAccountOrDeleteActions(page)
+  await expect(dialog).toContainText('The server file, links and visibility stay the same')
   await dialog.getByText('Cancel').click()
   await expect(card).toHaveCount(1)
   await card.getByText('Remove local record').click()

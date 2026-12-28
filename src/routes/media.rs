@@ -121,6 +121,22 @@ pub async fn patch(
     Ok(Json(view(&state, &item)))
 }
 
+pub async fn delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    state
+        .remove(&id, |item| {
+            verify(
+                &headers,
+                "x-management-token",
+                item.management_token_hash.as_deref(),
+            )
+        })
+        .await
+}
+
 #[derive(Deserialize)]
 pub struct Report {
     reason: String,

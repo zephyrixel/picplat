@@ -4,7 +4,7 @@ Picplat 是一个无需注册的公共图床，也支持上传音频和视频。
 
 **默认上传为 `unlisted`。** 持有链接或 media ID 的人可以查看原图、变体和元数据。选择 `public` 后，审核通过的图片才会进入公共图库、文件名搜索和标签搜索。改回 `unlisted` 不会撤回已分享的链接。请勿上传敏感内容。
 
-每次上传只返回一次管理令牌。浏览器默认将上传回执保存在同源 IndexedDB 的 `receipts` 对象存储中，包含图片信息、链接和管理令牌。请在清理站点数据或更换设备前导出重要回执，之后可导入备份恢复管理权限。上传者可以改名、改标签和切换公开状态，**不能删除已发布的图片**。
+每次上传只返回一次管理令牌。浏览器默认将上传回执保存在同源 IndexedDB 的 `receipts` 对象存储中，包含图片信息、链接和管理令牌。请在清理站点数据或更换设备前导出重要回执，之后可导入备份恢复管理权限。上传者可以改名、改标签、切换公开状态，也可以凭管理令牌永久删除自己上传的图片。
 
 ## 启动
 
@@ -38,7 +38,7 @@ cargo run --locked
 
 上传先校验单文件上限，按实际内容识别 JPEG、PNG、WebP 和 GIF。使用 `img-parts` 在容器层剥离 JPEG、PNG、WebP 的 EXIF，再解码验证、计算摘要和大小。GIF 保留动画。EXIF 清理不覆盖所有自定义元数据，也不保证自动纠正拍摄方向。单边解码上限为 16384，解码器内存预算为 128 MiB。
 
-同一内容的并发上传按 blob 串行写入，不同内容独立处理。相同字节只写一份 blob，每次都生成独立 media、链接和令牌。每次发布都执行配置的审核流程。下架在 SQLite 事务中检查对该 blob 的剩余引用，最后一个引用消失时回收原图、缩略图和所有变体。S3 清理失败时保留零引用行，重启后重试。
+同一内容的并发上传按 blob 串行写入，不同内容独立处理。相同字节只写一份 blob，每次都生成独立 media、链接和令牌。每次发布都执行配置的审核流程。删除或下架在 SQLite 事务中检查对该 blob 的剩余引用，最后一个引用消失时回收原图、缩略图和所有变体。S3 清理失败时保留零引用行，重启后重试。
 
 ### 音频内嵌封面
 
@@ -105,6 +105,7 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 | `GET /api/media` | 只列出公开且审核通过的图片。`q` 匹配名称或标签子串，`tag` 精确筛选。`sort` 可为 `newest`、`oldest`、`largest`。`limit` 默认 40，范围 1–100。返回 `items`、`next_cursor`、`has_more`，下一页沿用筛选和排序并传 `cursor`。 |
 | `GET /api/media/{id}` | 按 ID 获取已通过审核的单图元数据，包含 `unlisted`。返回网址、尺寸、大小、内容类型、创建时间及可用的转码状态。 |
 | `PATCH /api/media/{id}` | 传 `X-Management-Token`，可分别修改 `display_name`、`visibility`、`tags`。空数组清空标签。令牌缺失或错误返回 403。 |
+| `DELETE /api/media/{id}` | 传该 media 的 `X-Management-Token`，永久删除自己的 media。令牌缺失或错误返回 403。删除会使直链和变体返回 404，并在 blob 没有其他引用时回收原图、缩略图和变体。 |
 | `POST /api/upload/instant` | 凭原图 `X-Management-Token`，传 `{"source_id":"…","display_name":"副本.jpg"}` 及可选可见性、标签。复用原图字节，签发独立回执。服务不提供按摘要探测隐藏图片的接口。 |
 | `POST /api/media/{id}/report` | 传 `{"reason":"举报理由"}`，长度 1–1000 字符。返回 201，仅记录，图片状态不变。 |
 | `DELETE /api/admin/media/{id}` | 仅站长可下架。成功返回 204，源站链接已失效但对象回收待重试时返回 202。 |
@@ -122,9 +123,9 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 - 默认链接长期有效。可选 `LINK_SIGNING_KEY` 至少 32 字节，应用自动签发精确匹配路径和查询串的限时链接。过期后凭 ID 重新取元数据，签名仅用于控制链接寿命。防盗链白名单 `REFERER_ALLOWLIST` 支持 `example.org,*.example.org`。
 - **私有 S3 桶不影响 CDN 缓存。** 将 `PUBLIC_BASE_URL` 设为 CDN 域名（含协议），让 CDN 回源到 Picplat，保留路径和查询串，并遵循应用的 `Cache-Control`。缓存未命中时，Picplat 用服务端凭据读取私有桶，桶无需开放匿名访问。
 - `/i/` 和 `/v/` 的成功响应（含缩略图和下载）默认返回 `Cache-Control: public, max-age=31536000, immutable`，浏览器和 CDN 可缓存一年。仅当启用签名链接或 Referer 白名单时，统一返回 `Cache-Control: private, no-store`。
-- **要在下架后及时清除 CDN 副本，请配置 purge 钩子 `CDN_PURGE_URL`。** 未配置或清除失败时，CDN 可能继续提供图片直到缓存过期。启用签名或防盗链时，也应清除 CDN 中已有的公开副本。
+- **要在删除或下架后及时清除 CDN 副本，请配置 purge 钩子 `CDN_PURGE_URL`。** 未配置或清除失败时，CDN 可能继续提供图片直到缓存过期。启用签名或防盗链时，也应清除 CDN 中已有的公开副本。
 - 清除 CDN 缓存无法撤回浏览器已缓存的副本。图片改名后，浏览器仍可能从缓存的 `Content-Disposition` 中读到旧的下载文件名。
-- `CDN_PURGE_URL` 在发布、编辑、审核结果变更和下架后接收异步 `upsert` / `delete` 事件，含 `key`（media ID 或旧链接别名）、`urls` 和 `prefixes`。适配器应一并清理扩展名和查询串版本。可选 Bearer 凭据及请求方法见 `.env.example`。刷新失败记录警告。
+- `CDN_PURGE_URL` 在发布、编辑、审核结果变更、站长下架和上传者删除后接收异步 `upsert` / `delete` 事件，含 `key`（media ID 或旧链接别名）、`urls` 和 `prefixes`。适配器应一并清理扩展名和查询串版本。可选 Bearer 凭据及请求方法见 `.env.example`。刷新失败记录警告。
 
 ### 审核和运维
 

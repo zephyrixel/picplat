@@ -1,8 +1,5 @@
 use super::{verify, AppState};
-use crate::{
-    error::{api_error, catalog_failure, ApiResult},
-    purge::Change,
-};
+use crate::error::{api_error, ApiResult};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -25,21 +22,7 @@ pub async fn takedown(
     headers: HeaderMap,
 ) -> ApiResult<StatusCode> {
     require_admin(&state, &headers)?;
-    let _guard = state.catalog.writes.lock(state.media(&id)?.blob.key).await;
-    let item = state.media(&id)?;
-    state.storage.delete(&item.manifest_key()).await?;
-    let last = match state.catalog.remove(&item) {
-        Ok(last) => last,
-        Err(e) => {
-            let _ = state.storage.save_manifest(&item).await;
-            return Err(catalog_failure(e));
-        }
-    };
-    state.invalidate(&item, Change::Delete);
-    if last && !state.reclaim(&item.blob.key).await {
-        return Ok(StatusCode::ACCEPTED);
-    }
-    Ok(StatusCode::NO_CONTENT)
+    state.remove(&id, |_| Ok(())).await
 }
 
 #[derive(Deserialize)]

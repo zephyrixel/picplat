@@ -79,6 +79,32 @@ impl AppState {
         true
     }
 
+    // Remove one media record while holding its blob lock. The caller supplies
+    // authorization so admin and receipt-token deletion share exactly the same
+    // manifest, catalog, purge and last-reference cleanup path.
+    pub(crate) async fn remove(
+        &self,
+        id: &str,
+        authorize: impl FnOnce(&Media) -> ApiResult<()>,
+    ) -> ApiResult<axum::http::StatusCode> {
+        let _guard = self.catalog.writes.lock(self.media(id)?.blob.key).await;
+        let item = self.media(id)?;
+        authorize(&item)?;
+        self.storage.delete(&item.manifest_key()).await?;
+        let last = match self.catalog.remove(&item) {
+            Ok(last) => last,
+            Err(e) => {
+                let _ = self.storage.save_manifest(&item).await;
+                return Err(catalog_failure(e));
+            }
+        };
+        self.invalidate(&item, Change::Delete);
+        if last && !self.reclaim(&item.blob.key).await {
+            return Ok(axum::http::StatusCode::ACCEPTED);
+        }
+        Ok(axum::http::StatusCode::NO_CONTENT)
+    }
+
     fn invalidate(&self, item: &Media, event: Change) {
         if let Some(queue) = &self.purge {
             queue.invalidate(&self.storage, &item.id, event);

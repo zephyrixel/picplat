@@ -23,8 +23,8 @@ export const en = {
   },
   upload: {
     publish: 'Show in public gallery',
-    access: 'Unlisted files stay out of the gallery. Anyone with the link can view them. Uploads can’t be deleted.',
-    token: 'Back up management tokens. Losing local records and tokens means you can’t change visibility.',
+    access: 'Unlisted files stay out of the gallery. Anyone with the link can view them. You can delete your uploads with the management token.',
+    token: 'Back up management tokens. Losing local records and tokens means you can’t edit or delete the upload.',
     drop: 'Drop media here',
     choose: 'Choose files',
     paste: ' or paste files',
@@ -91,7 +91,7 @@ export const en = {
     title: 'My uploads',
     storage: 'Only receipts saved in this browser appear here, newest first.',
     backupHint:
-      'Keep JSON backups safe. They contain plain-text management tokens. Without them you can’t change names, tags or visibility.',
+      'Keep JSON backups safe. They contain plain-text management tokens. Without them you can’t edit or delete the server file.',
     export: 'Export backup',
     import: 'Import backup',
     imported: 'Restored {{count}}. Duplicate records were skipped.',
@@ -103,6 +103,11 @@ export const en = {
     empty: 'No uploads saved here yet',
     first: 'Upload a file to save its receipt automatically or import a backup.',
     edit: 'Edit details',
+    delete: 'Delete from server',
+    confirmDelete:
+      'This permanently deletes the server file and cannot be undone. Direct links and variants stop working. CDN caches may remain until purge or expiry.',
+    deleteConfirm: 'Delete permanently',
+    deleted: 'Server file deleted and local receipt removed',
     save: 'Save changes',
     saved: 'Media details updated',
     refresh: 'Refresh details and links',
@@ -110,7 +115,7 @@ export const en = {
     expired: 'Link expired. Refresh this record to get a new link.',
     forget: 'Remove local record',
     confirmForget:
-      'This removes the receipt and management token from this browser only. The file on the server cannot be deleted. Links and visibility stay the same. Without a backup you’ll lose the ability to manage this file.',
+      'This removes the receipt and management token from this browser only. The server file, links and visibility stay the same. Without a backup you’ll lose the ability to manage this file.',
     forgetOnly: 'Remove local record only',
     forgotten: 'Local record removed. The file remains on the server.',
   },

@@ -27,6 +27,14 @@ export function updateMedia(receipt: UploadReceipt, changes: MediaChanges) {
   })
 }
 
+export async function deleteMedia(receipt: UploadReceipt) {
+  await request('/api/media/' + encodeURIComponent(receipt.media.id), {
+    method: 'DELETE',
+    headers: { 'X-Management-Token': receipt.management_token },
+    redirect: 'error',
+  })
+}
+
 export async function reportMedia(id: string, reason: string) {
   await request('/api/media/' + encodeURIComponent(id) + '/report', {
     method: 'POST',

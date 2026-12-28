@@ -407,8 +407,11 @@ async fn image_mutations_enqueue_vendor_neutral_purges() {
     let result = json_body(app.clone().oneshot(upload).await.unwrap()).await;
     let item = &result["media"];
     let key = item["id"].as_str().unwrap();
-    let delete = Request::delete(format!("/api/admin/media/{key}"))
-        .header("x-admin-token", "admin")
+    let delete = Request::delete(format!("/api/media/{key}"))
+        .header(
+            "x-management-token",
+            result["management_token"].as_str().unwrap(),
+        )
         .body(Body::empty())
         .unwrap();
     assert_eq!(
@@ -431,6 +434,58 @@ async fn image_mutations_enqueue_vendor_neutral_purges() {
         assert_eq!(body["prefixes"][2], format!("/i/{key}."));
     }
     assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn user_deletion_requires_the_receipt_token_and_removes_all_routes() {
+    let (state, _) = state(config()).await;
+    let app = router(state);
+    let uploaded = json_body(app.clone().oneshot(form_upload(&test_png())).await.unwrap()).await;
+    let media = uploaded["media"].clone();
+    let id = media["id"].as_str().unwrap();
+    let path = format!("/api/media/{id}");
+    for request in [
+        Request::delete(&path),
+        Request::delete(&path).header("x-management-token", "wrong"),
+    ] {
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(
+        send(
+            &app,
+            Request::delete("/api/media/00000000-0000-0000-0000-000000000001")
+                .header("x-management-token", "admin"),
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::delete(&path).header(
+                "x-management-token",
+                uploaded["management_token"].as_str().unwrap()
+            ),
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(&app, Request::delete(&path)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    for path in [
+        path.clone(),
+        media["url"].as_str().unwrap().to_owned(),
+        media["variant_url"].as_str().unwrap().to_owned(),
+    ] {
+        assert_eq!(
+            send(&app, Request::get(path)).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }
 
 #[tokio::test]

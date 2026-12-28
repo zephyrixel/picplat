@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, image, test, waitForAppShell } from './fixtures'
 import { uploadImage } from './upload'
 
-test('upload, gallery, clipboard formats, public delivery and no user deletion', async ({ page, request, site }) => {
+test('upload, gallery, clipboard formats and public delivery', async ({ page, request, site }) => {
   await page.goto('/')
   await expect(page.getByText('The public gallery is empty')).toBeVisible()
   const item = await uploadImage(page)
@@ -41,7 +41,7 @@ test('upload, gallery, clipboard formats, public delivery and no user deletion',
   }, variant + '?w=64&f=png')
   expect(width).toBe(64)
   await expect(page.getByRole('button', { name: /Delete/ })).toHaveCount(0)
-  expect((await request.delete('/api/media/' + item.id)).status()).toBe(405)
+  expect((await request.delete('/api/media/' + item.id)).status()).toBe(403)
   expect((await request.delete('/api/media')).status()).toBe(405)
   expect((await request.delete('/api/admin/media/' + item.id)).status()).toBe(404)
   await page.reload()
