@@ -1,8 +1,9 @@
 import { CloudArrowUpIcon } from '@phosphor-icons/react/CloudArrowUp'
 import { FolderOpenIcon } from '@phosphor-icons/react/FolderOpen'
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDropzone } from 'react-dropzone'
-import { mediaAccept } from '../lib/mediaFormats'
+import { fileKind, mediaAccept } from '../lib/mediaFormats'
 import { notify } from './Toast'
 
 export function UploadDropzone({ onFiles }: { onFiles: (files: File[]) => void }) {
@@ -14,6 +15,19 @@ export function UploadDropzone({ onFiles }: { onFiles: (files: File[]) => void }
     onDropAccepted: onFiles,
     onDropRejected: () => notify.error('upload.skipped'),
   })
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const files = Array.from(event.clipboardData?.files ?? []).filter(fileKind)
+      if (files.length) {
+        event.preventDefault()
+        onFiles(files)
+        notify.success('upload.pasted', { count: files.length })
+      }
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [onFiles])
+
   return (
     <div
       {...getRootProps({ role: 'group', 'aria-label': t('upload.drop') })}

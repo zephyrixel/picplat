@@ -1,11 +1,10 @@
 use crate::{
-    error::{api_error, ApiResult},
     format::{self, Format},
+    keys,
 };
-use axum::{body::Bytes, http::StatusCode};
 use chrono::{SecondsFormat, Utc};
 use image::ImageFormat;
-use img_parts::{DynImage, ImageEXIF};
+use img_parts::{Bytes, DynImage, ImageEXIF};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -126,7 +125,7 @@ impl Blob {
         let (width, height) = dimensions.unzip();
         Ok((
             Self {
-                key: format!("_blobs/{sha256}.{}", format.extension),
+                key: keys::blob_key(&sha256, &format.extension),
                 sha256,
                 size: bytes.len() as i64,
                 content_type: format.mime,
@@ -156,25 +155,19 @@ pub fn clean_display_name(mut name: String) -> String {
 }
 
 impl Metadata {
-    pub fn clean(mut self) -> ApiResult<Self> {
+    pub fn clean(mut self) -> Result<Self, &'static str> {
         self.display_name = clean_display_name(self.display_name);
         if self.display_name.is_empty() || self.display_name.len() > 1024 {
-            return Err(api_error(
-                StatusCode::BAD_REQUEST,
-                "文件名不能为空且最多 1024 字节",
-            ));
+            return Err("文件名不能为空且最多 1024 字节");
         }
         if self.tags.len() > 32 {
-            return Err(api_error(StatusCode::BAD_REQUEST, "最多 32 个标签"));
+            return Err("最多 32 个标签");
         }
         let mut seen = HashSet::new();
         for tag in &mut self.tags {
             *tag = tag.trim().to_owned();
             if tag.is_empty() || tag.chars().count() > 80 || tag.chars().any(char::is_control) {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "标签应为 1 到 80 个可见字符",
-                ));
+                return Err("标签应为 1 到 80 个可见字符");
             }
         }
         self.tags.retain(|tag| seen.insert(tag.clone()));
@@ -209,7 +202,7 @@ impl Media {
     }
 
     pub fn manifest_key(&self) -> String {
-        format!("_media/{}.json", self.id)
+        keys::manifest_key(&self.id)
     }
 
     pub fn approved(&self) -> bool {

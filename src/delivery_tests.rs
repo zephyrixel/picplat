@@ -26,7 +26,7 @@ async fn listen(app: Router) -> String {
 }
 
 fn config() -> AppConfig {
-    let mut config = AppConfig::test_defaults(":memory:".into());
+    let mut config = AppConfig::test_defaults();
     config.admin_token_hash = Some(model::digest(b"admin"));
     config.bucket = Some("pictures".into());
     config.rate_limit_upload = 0;
@@ -111,10 +111,7 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
             .build(),
     );
     let config = Arc::new(config);
-    let storage = Storage {
-        config: config.clone(),
-        client: Some(client),
-    };
+    let storage = Storage::new(config.clone(), Some(client));
     let catalog = Arc::new(CatalogStore::open(":memory:").unwrap());
     for (i, key) in ["a.png", "source.png", "missing.png"]
         .into_iter()
@@ -145,24 +142,23 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
         item.legacy_key = Some(key.into());
         catalog.insert(&item).unwrap();
     }
-    let transcode = Arc::new(
-        transcode::TranscodeQueue::open(
-            ":memory:",
-            storage.clone(),
-            config.clone(),
-            catalog.clone(),
-        )
-        .unwrap(),
-    );
+    let transcode = Arc::new(transcode::TranscodeQueue::new(
+        catalog::JobStore::open(":memory:").unwrap(),
+        storage.clone(),
+        catalog.clone(),
+        config.clone(),
+    ));
     (
         AppState {
             storage,
             catalog,
             transcode,
-            stats: config
-                .stats_db_path
-                .as_deref()
-                .map(|path| Arc::new(stats::AccessStats::open(path, None).unwrap())),
+            stats: config.stats_db_path.as_deref().map(|path| {
+                Arc::new(stats::AccessStats::start(
+                    catalog::AccessStore::open(path).unwrap(),
+                    None,
+                ))
+            }),
             metrics: Arc::new(metrics::AppMetrics::new()),
             config,
             purge: None,
@@ -179,8 +175,47 @@ async fn send(app: &Router, request: http::request::Builder) -> Response {
 }
 
 async fn json_body(response: Response) -> Value {
-    assert_eq!(response.status(), StatusCode::OK);
+    json_response(response, StatusCode::OK).await
+}
+
+async fn json_response(response: Response, expected: StatusCode) -> Value {
+    assert_eq!(response.status(), expected);
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn invalid_cursor_and_metadata_are_client_errors_before_storage() {
+    let (state, requests) = state(config()).await;
+    let app = router(state);
+    let invalid = send(&app, Request::get("/api/media?cursor=invalid")).await;
+    assert_eq!(
+        json_response(invalid, StatusCode::BAD_REQUEST).await,
+        json!({"error": "游标无效或筛选条件已改变"})
+    );
+    let request = Request::post("/api/upload/multipart")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"filename":"/","size":9000000}"#))
+        .unwrap();
+    let invalid = app.oneshot(request).await.unwrap();
+    assert_eq!(
+        json_response(invalid, StatusCode::BAD_REQUEST).await,
+        json!({"error":"文件名不能为空且最多 1024 字节"})
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn configured_but_unavailable_storage_is_degraded() {
+    let (mut state, _) = state(config()).await;
+    state.storage = Storage::new(state.config.clone(), None);
+    let app = router(state);
+    let response = send(&app, Request::get("/api/health")).await;
+    let health = json_response(response, StatusCode::SERVICE_UNAVAILABLE).await;
+    assert_eq!(health["status"], "degraded");
+    assert_eq!(health["storage_configured"], true);
+    assert_eq!(health["storage_ready"]["ready"], false);
+    assert!(health["storage_ready"]["error"].is_string());
+    assert_eq!(health["watermark_scope"], "off");
 }
 
 #[tokio::test]
@@ -251,7 +286,7 @@ async fn protected_requests_check_before_storage_and_count_successful_gets() {
     config.links.signing = Some(signer.clone());
     config.links.referers = Some(Referers::new("*.example.org", false, None).unwrap());
     config.stats_db_path = Some(":memory:".into());
-    config.public_base_url = Some("https://cdn.example.org".into());
+    config.links.public_base_url = Some("https://cdn.example.org".into());
     let (state, seen) = state(config).await;
     let app = router(state);
     let now = chrono::Utc::now().timestamp();
@@ -782,18 +817,12 @@ async fn sniffing_ignores_declared_png_and_rejects_spoofed_media_before_storage(
 async fn audio_upload_survives_thumbnail_write_failure_and_reuses_a_successful_retry() {
     let (state, seen) = state(config()).await;
     let mut unavailable = state.clone();
-    unavailable.transcode = Arc::new(
-        transcode::TranscodeQueue::open(
-            ":memory:",
-            Storage {
-                client: None,
-                ..state.storage.clone()
-            },
-            state.config.clone(),
-            state.catalog.clone(),
-        )
-        .unwrap(),
-    );
+    unavailable.transcode = Arc::new(transcode::TranscodeQueue::new(
+        catalog::JobStore::open(":memory:").unwrap(),
+        Storage::new(state.config.clone(), None),
+        state.catalog.clone(),
+        state.config.clone(),
+    ));
     let upload = || form_upload(include_bytes!("testdata/covered.flac"));
     let receipt = json_body(router(unavailable).oneshot(upload()).await.unwrap()).await;
     assert_eq!(receipt["media"]["kind"], "audio");
@@ -816,8 +845,8 @@ async fn audio_upload_survives_thumbnail_write_failure_and_reuses_a_successful_r
 #[tokio::test]
 async fn only_decodable_images_can_use_variants_and_watermarks() {
     let mut c = config();
-    c.watermark_scope = "both".into();
-    c.watermark_image_path = Some("/no/such/watermark".into());
+    c.watermark.scope = "both".into();
+    c.watermark.image_path = Some("/no/such/watermark".into());
     let (state, seen) = state(c).await;
     let app = router(state.clone());
     for (bytes, mime) in [
@@ -890,15 +919,13 @@ async fn upload_limits_follow_sniffed_kind() {
 #[tokio::test]
 async fn expired_multipart_cleanup_retries_failures_without_losing_live_sessions() {
     let (state, requests) = state(config()).await;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("catalog.sqlite");
-    let store = CatalogStore::open(path.to_str().unwrap()).unwrap();
+    let store = &state.catalog;
     for id in ["old", "active"] {
         store
             .add_session(
                 id,
                 &model::MultipartSession {
-                    key: format!("_staging/{id}"),
+                    key: keys::staging_key(id),
                     remote_id: "test".into(),
                     meta: Metadata {
                         display_name: "test.png".into(),
@@ -911,18 +938,12 @@ async fn expired_multipart_cleanup_retries_failures_without_losing_live_sessions
             )
             .unwrap();
     }
-    let db = rusqlite::Connection::open(path).unwrap();
-    db.execute(
-        "UPDATE multipart_sessions SET created_at=datetime('now','-2 days') WHERE id='old'",
-        [],
-    )
-    .unwrap();
+    store.expire_session("old");
     assert!(store.session("old").unwrap().is_none());
-    let mut offline = state.storage.clone();
-    offline.client = None;
-    multipart::cleanup(&store, &offline).await.unwrap();
+    let offline = Storage::new(state.config.clone(), None);
+    multipart::cleanup(store, &offline).await.unwrap();
     assert_eq!(store.expired_sessions(("", "")).unwrap().len(), 1);
-    multipart::cleanup(&store, &state.storage).await.unwrap();
+    multipart::cleanup(store, &state.storage).await.unwrap();
     assert_eq!(requests.load(Ordering::SeqCst), 2);
     assert!(store.expired_sessions(("", "")).unwrap().is_empty());
     assert!(store.session("active").unwrap().is_some());
@@ -931,12 +952,12 @@ async fn expired_multipart_cleanup_retries_failures_without_losing_live_sessions
 #[tokio::test]
 async fn manifest_import_is_not_repeated_on_normal_startup() {
     let (state, requests) = state(config()).await;
-    catalog::migration::run(&state.catalog, &state.storage, &state.transcode)
+    recovery::run(&state.catalog, &state.storage, &state.transcode)
         .await
         .unwrap();
     let initial = requests.load(Ordering::SeqCst);
     assert!(initial > 0);
-    catalog::migration::run(&state.catalog, &state.storage, &state.transcode)
+    recovery::run(&state.catalog, &state.storage, &state.transcode)
         .await
         .unwrap();
     assert_eq!(requests.load(Ordering::SeqCst), initial);

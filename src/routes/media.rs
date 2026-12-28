@@ -1,9 +1,8 @@
-use super::{verify, AppState};
+use super::{verify_management, AppState};
 use crate::{
-    catalog::Search,
-    error::{api_error, catalog_failure, missing, ApiResult},
+    catalog::{Search, SearchError, TranscodeStatus},
+    error::{bad_request, catalog_failure, missing, ApiResult},
     model::{Media, Visibility},
-    transcode::TranscodeStatus,
 };
 use axum::{
     extract::{Path, Query, State},
@@ -16,7 +15,13 @@ use serde_json::{json, Value};
 
 pub(super) fn view(state: &AppState, item: &Media) -> Value {
     let job = if item.blob.can_thumbnail() {
-        state.transcode.status_for(&item.blob.key).ok().flatten()
+        state
+            .transcode
+            .status_for(&item.blob.key)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "thumbnail status unavailable");
+                None
+            })
     } else {
         None
     };
@@ -49,15 +54,15 @@ fn view_with_job(state: &AppState, item: &Media, job: Option<&TranscodeStatus>) 
         "duration": blob.duration,
         "width": blob.width,
         "height": blob.height,
-        "url": state.storage.public_url(&direct),
-        "download_url": state.storage.public_url(&link(format!("/i/{id}?download=1"))),
+        "url": policy.public_url(&direct),
+        "download_url": policy.public_url(&link(format!("/i/{id}?download=1"))),
     });
     let image = blob.can_transform();
     if image {
-        value["variant_url"] = json!(state.storage.public_url(&link(format!("/v/{id}"))));
+        value["variant_url"] = json!(policy.public_url(&link(format!("/v/{id}"))));
     }
     if blob.can_thumbnail() {
-        if image || job.is_some_and(|j| j.status == "succeeded") {
+        if image || job.is_some_and(TranscodeStatus::succeeded) {
             value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
         }
         if let Some(job) = job {
@@ -77,11 +82,14 @@ pub async fn list(
     State(state): State<AppState>,
     Query(search): Query<Search>,
 ) -> ApiResult<Json<Value>> {
-    state.storage.require_client("S3 未配置，图库暂不可用")?;
+    state.storage.ensure_configured("S3 未配置，图库暂不可用")?;
     // A short substring may still require a scan. Keep database waits and
     // response assembly off the async worker servicing other requests.
     tokio::task::spawn_blocking(move || {
-        let (items, next) = state.catalog.list(search)?;
+        let (items, next) = state.catalog.list(search).map_err(|error| match error {
+            SearchError::InvalidCursor => bad_request("游标无效或筛选条件已改变"),
+            SearchError::Storage(error) => catalog_failure(error),
+        })?;
         let keys: Vec<_> = items
             .iter()
             .filter(|item| item.blob.can_thumbnail())
@@ -127,11 +135,7 @@ pub async fn patch(
 ) -> ApiResult<Json<Value>> {
     let item = state
         .edit(&id, |item| {
-            verify(
-                &headers,
-                "x-management-token",
-                item.management_token_hash.as_deref(),
-            )?;
+            verify_management(&headers, item)?;
             if let Some(v) = body.display_name {
                 item.meta.display_name = v;
             }
@@ -141,7 +145,9 @@ pub async fn patch(
             if let Some(v) = body.tags {
                 item.meta.tags = v;
             }
-            item.meta = std::mem::take(&mut item.meta).clean()?;
+            item.meta = std::mem::take(&mut item.meta)
+                .clean()
+                .map_err(bad_request)?;
             Ok(())
         })
         .await?;
@@ -154,13 +160,7 @@ pub async fn delete(
     headers: HeaderMap,
 ) -> ApiResult<StatusCode> {
     state
-        .remove(&id, |item| {
-            verify(
-                &headers,
-                "x-management-token",
-                item.management_token_hash.as_deref(),
-            )
-        })
+        .remove(&id, |item| verify_management(&headers, item))
         .await
 }
 
@@ -176,10 +176,7 @@ pub async fn report(
 ) -> ApiResult<StatusCode> {
     let reason = body.reason.trim();
     if reason.is_empty() || reason.chars().count() > 1000 {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "举报理由应为 1 到 1000 个字符",
-        ));
+        return Err(bad_request("举报理由应为 1 到 1000 个字符"));
     }
     if !state.catalog.report(&id, reason).map_err(catalog_failure)? {
         return Err(missing());

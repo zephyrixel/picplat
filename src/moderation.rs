@@ -1,4 +1,7 @@
-use crate::{config::AppConfig, model::Kind};
+use crate::{
+    config::AppConfig,
+    model::{Kind, ModerationStatus},
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -21,8 +24,6 @@ pub struct ModerationPayload<'a> {
 struct ModerationResponse {
     status: Option<String>,
 }
-
-pub use crate::model::ModerationStatus;
 
 pub fn configured(config: &AppConfig) -> bool {
     config.moderation_webhook_url.is_some()
@@ -47,12 +48,14 @@ pub async fn notify(
     validate_status(body.status.as_deref().unwrap_or_default())
 }
 
-pub fn validate_status(status: &str) -> Result<ModerationStatus> {
+fn validate_status(status: &str) -> Result<ModerationStatus> {
     match status.to_ascii_lowercase().as_str() {
-        "approved" | "approve" | "pass" => Ok(ModerationStatus::Approved),
-        "rejected" | "reject" | "blocked" => Ok(ModerationStatus::Rejected),
-        "pending" | "review" => Ok(ModerationStatus::Pending),
-        other => Err(anyhow::anyhow!("无效的审核结果: {other}")),
+        "approve" | "pass" => Ok(ModerationStatus::Approved),
+        "reject" | "blocked" => Ok(ModerationStatus::Rejected),
+        "review" => Ok(ModerationStatus::Pending),
+        other => {
+            ModerationStatus::parse(other).ok_or_else(|| anyhow::anyhow!("无效的审核结果: {other}"))
+        }
     }
 }
 
@@ -86,8 +89,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let mut config =
-            crate::config::AppConfig::test_defaults(std::path::PathBuf::from(":memory:"));
+        let mut config = crate::config::AppConfig::test_defaults();
         config.moderation_webhook_url = Some(format!("http://{address}"));
         let result = notify(
             Arc::new(config),

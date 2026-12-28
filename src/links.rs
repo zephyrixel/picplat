@@ -161,11 +161,19 @@ impl Referers {
 
 #[derive(Clone, Default)]
 pub struct LinkPolicy {
+    pub public_base_url: Option<String>,
     pub signing: Option<Signing>,
     pub referers: Option<Referers>,
 }
 
 impl LinkPolicy {
+    pub fn public_url(&self, path: &str) -> String {
+        self.public_base_url
+            .as_ref()
+            .map(|base| format!("{}{}", base.trim_end_matches('/'), path))
+            .unwrap_or_else(|| path.to_owned())
+    }
+
     pub fn protected(&self) -> bool {
         self.signing.is_some() || self.referers.is_some()
     }

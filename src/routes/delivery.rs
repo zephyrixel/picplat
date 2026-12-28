@@ -1,11 +1,11 @@
 use super::{
-    variant::{encode_variant_with_watermark, variant_key, VariantQuery, VariantSpec},
+    variant::{encode_variant, VariantQuery, VariantSpec},
     AppState,
 };
 use crate::{
     error::{api_error, catalog_failure, missing, ApiResult},
+    keys::{legacy_thumbnail_source, thumbnail_key},
     model::Media,
-    storage::thumbnail_key,
 };
 use axum::{
     body::Bytes,
@@ -60,10 +60,8 @@ async fn deliver(
     variant: bool,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    state.storage.require_client("S3 未配置，媒体暂不可用")?;
-    let old_thumbnail = path
-        .strip_prefix("_thumbs/")
-        .and_then(|v| v.strip_suffix(".webp"));
+    state.storage.ensure_configured("S3 未配置，媒体暂不可用")?;
+    let old_thumbnail = legacy_thumbnail_source(path);
     let item = resolve(state, old_thumbnail.unwrap_or(path))?;
     if !item.approved() {
         return Err(missing());
@@ -88,13 +86,15 @@ async fn deliver(
             .await?
     } else if let Some(spec) = spec {
         deliver_variant(state, key, spec).await?
-    } else if crate::transcode::watermark_enabled(&state.config, false) && blob.can_transform() {
+    } else if state.config.watermark.direct_enabled() && blob.can_transform() {
         let source = state.storage.get_object(key).await?;
         let config = state.config.clone();
         let bytes = tokio::task::spawn_blocking(move || {
             let image = image::load_from_memory(&source)
                 .map_err(|_| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "原图不是有效图片"))?;
-            let image = crate::transcode::apply_watermark(image, &config)
+            let image = config
+                .watermark
+                .apply(image)
                 .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
             let mut output = std::io::Cursor::new(Vec::new());
             image
@@ -199,7 +199,7 @@ fn single_range(headers: &HeaderMap, size: u64) -> Option<String> {
 
 async fn deliver_variant(state: &AppState, key: &str, spec: VariantSpec) -> ApiResult<Response> {
     let storage = &state.storage;
-    let cache_key = variant_key(key, spec);
+    let cache_key = spec.cache_key(key);
     match storage
         .deliver(&cache_key, spec.format.content_type(), None)
         .await
@@ -207,7 +207,7 @@ async fn deliver_variant(state: &AppState, key: &str, spec: VariantSpec) -> ApiR
         Err((StatusCode::NOT_FOUND, _)) => {}
         result => return result,
     }
-    let _guard = state.catalog.writes.lock(key.to_owned()).await;
+    let _guard = state.catalog.lock_write(key.to_owned()).await;
     if state
         .catalog
         .source(key)
@@ -219,12 +219,12 @@ async fn deliver_variant(state: &AppState, key: &str, spec: VariantSpec) -> ApiR
     let source = storage.get_object(key).await?;
     let config = state.config.clone();
     let encoded =
-        tokio::task::spawn_blocking(move || encode_variant_with_watermark(&source, spec, &config))
+        tokio::task::spawn_blocking(move || encode_variant(&source, spec, &config.watermark))
             .await
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "生成图片变体失败"))?
             .map_err(|error| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, error))?;
     let bytes = Bytes::from(encoded);
     let kind = spec.format.content_type();
-    storage.put(&cache_key, bytes.clone(), kind, None).await?;
+    storage.put(&cache_key, bytes.clone(), kind).await?;
     Ok(([(header::CONTENT_TYPE, kind)], bytes).into_response())
 }

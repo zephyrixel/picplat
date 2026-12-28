@@ -1,6 +1,14 @@
-pub mod migration;
+//! The only persistence boundary for the catalog, access counters and job queue.
+//! Keep their existing files and write lifetimes independent. No connection,
+//! transaction or SQL type leaves this module.
+mod access;
+mod jobs;
+mod migration;
 mod search;
-pub use search::Search;
+
+pub use access::{AccessCounts, AccessStore};
+pub use jobs::{JobStore, TranscodeJob, TranscodeStatus};
+pub use search::{Search, SearchError};
 
 use crate::model::{Blob, Kind, Media, Metadata, ModerationStatus, MultipartSession, Visibility};
 use keyed_lock::r#async::KeyedLock;
@@ -19,7 +27,13 @@ pub struct CatalogStore {
     readers: Vec<Mutex<Connection>>,
     // Coordinate writes across SQLite and S3 without holding a DB transaction
     // across an await. Unrelated blobs and upload sessions remain independent.
-    pub writes: KeyedLock<String>,
+    writes: KeyedLock<String>,
+}
+
+pub struct ExpiredSession {
+    pub created_at: String,
+    pub id: String,
+    pub session: Option<MultipartSession>,
 }
 
 fn enum_error(index: usize, value: &str, expected: &'static str) -> rusqlite::Error {
@@ -100,26 +114,39 @@ fn index_media(tx: &Transaction<'_>, seq: i64, tags: &[String]) -> anyhow::Resul
     Ok(())
 }
 
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn configure(db: &Connection) -> rusqlite::Result<()> {
     db.set_prepared_statement_cache_capacity(64);
     db.execute_batch(
-        "PRAGMA busy_timeout=5000;
-         PRAGMA foreign_keys=ON;
+        "PRAGMA foreign_keys=ON;
          PRAGMA temp_store=MEMORY;
          PRAGMA cache_size=-20000;
          PRAGMA mmap_size=268435456;",
     )
 }
 
+fn open_connection(path: &str) -> anyhow::Result<Connection> {
+    if let Some(parent) = Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let db = Connection::open(path)?;
+    db.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(db)
+}
+
+fn open_auxiliary(path: &str) -> anyhow::Result<Connection> {
+    let db = open_connection(path)?;
+    db.execute_batch("PRAGMA journal_mode=WAL;")?;
+    Ok(db)
+}
+
 impl CatalogStore {
     pub fn open(path: &str) -> anyhow::Result<Self> {
-        if let Some(parent) = Path::new(path)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent)?;
-        }
-        let mut db = Connection::open(path)?;
+        let mut db = open_connection(path)?;
         configure(&db)?;
         // On a new file set auto_vacuum before WAL initializes the header.
         db.execute_batch(
@@ -144,6 +171,7 @@ impl CatalogStore {
                     path,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
                 )?;
+                reader.busy_timeout(BUSY_TIMEOUT)?;
                 configure(&reader)?;
                 readers.push(Mutex::new(reader));
             }
@@ -153,6 +181,10 @@ impl CatalogStore {
             readers,
             writes: KeyedLock::new(),
         })
+    }
+
+    pub async fn lock_write(&self, key: String) -> impl Drop + '_ {
+        self.writes.lock(key).await
     }
 
     fn db(&self) -> anyhow::Result<MutexGuard<'_, Connection>> {
@@ -268,7 +300,7 @@ impl CatalogStore {
         Ok(())
     }
 
-    fn contains(&self, id: &str) -> anyhow::Result<bool> {
+    pub fn contains(&self, id: &str) -> anyhow::Result<bool> {
         Ok(self
             .read()?
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM media WHERE id=?)")?
@@ -363,10 +395,7 @@ impl CatalogStore {
     }
 
     // Leave the recovery record in place until remote cleanup succeeds.
-    pub fn expired_sessions(
-        &self,
-        after: (&str, &str),
-    ) -> anyhow::Result<Vec<(String, String, String)>> {
+    pub fn expired_sessions(&self, after: (&str, &str)) -> anyhow::Result<Vec<ExpiredSession>> {
         let rows = self
             .read()?
             .prepare_cached(
@@ -374,9 +403,32 @@ impl CatalogStore {
                  WHERE created_at < datetime('now','-1 day') AND (created_at,id)>(?1,?2)
                  ORDER BY created_at,id LIMIT 128",
             )?
-            .query_map(after, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map(after, |r| {
+                // Keep the cursor even if one row is unreadable. Never skip the
+                // rest of the page or delete an unverified staging object.
+                let session = serde_json::from_str(r.get_ref(2)?.as_str()?).ok();
+                Ok(ExpiredSession {
+                    created_at: r.get(0)?,
+                    id: r.get(1)?,
+                    session,
+                })
+            })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
+    }
+
+    // A bounded batch from the statistics store. Check only committed media
+    // IDs, including unlisted and pending ones, without opening another file.
+    fn missing_ids(&self, ids: &[String]) -> anyhow::Result<Vec<String>> {
+        let missing = self
+            .read()?
+            .prepare_cached(
+                "SELECT j.value FROM json_each(?) j
+                 WHERE NOT EXISTS (SELECT 1 FROM media WHERE id=j.value)",
+            )?
+            .query_map([serde_json::to_string(ids)?], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(missing)
     }
 }
 

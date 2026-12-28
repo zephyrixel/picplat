@@ -182,6 +182,14 @@ sqlite3 -readonly data/picplat-catalog.sqlite \
 - 启用访问统计后，按媒体累计并单独保存全站历史总数。配置 S3 并完成目录恢复后，启动及每 24 小时清理已删除媒体的统计明细，全站总数保持不变。统计和转码库的空闲页可供后续写入复用。
 - 目录启动及每小时最多增量回收 256 个空闲页，并执行被动 WAL 检查点。长时间读事务可能延迟文件缩小。用 `PRAGMA freelist_count;` 和 `PRAGMA page_size;` 查看可复用空间。大批量删除后如需立即收缩，可在备份、停服、确认磁盘余量后执行 `sqlite3 data/picplat-catalog.sqlite 'VACUUM;'`。
 
+## 代码边界
+
+- `src/catalog.rs` 和 `src/catalog/` 管理全部 SQLite 连接、表结构、迁移与查询。目录、访问统计和缩略图任务分别使用 `CatalogStore`、`AccessStore` 和 `JobStore`。三个文件路径保持独立，沿用 v3 目录。升级本次代码无需搬库或重导数据。
+- `stats` 聚合访问事件，`transcode` 调度缩略图，`moderation` 调用审核钩子。统计清理通过目录接口分批核对媒体 ID，仅删除失效明细，保留历史总量。队列重启时恢复执行中的任务。
+- `keys` 定义对象键和保留前缀，`storage` 负责 S3 请求、清单编解码及旧对象元数据。`recovery` 通过这些接口协调桶导入和目录检查点。`links` 管理公开 URL、签名和防盗链，`watermark` 供直链、变体和缩略图共用。
+- `web/src/api.ts` 管理 HTTP 路径、令牌请求和传输，`lib` 负责本地持久化与校验，`hooks` 编排状态，`components` 处理输入和通知。分片续传保留原有本地键，只保存会话 ID，恢复时向服务器读取块大小和已完成分片。
+- Playwright 的旧库构造和库内断言集中在 `e2e/catalog.ts`。修改存储布局时同步检查迁移、回收、重启与回执管理用例。
+
 ## 验证
 
 ```sh

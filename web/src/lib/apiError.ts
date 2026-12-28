@@ -26,3 +26,6 @@ export class ApiError extends Error {
 }
 
 export const errorCode = (error: unknown): ErrorCode => (error instanceof ApiError ? error.code : 'failed')
+
+export const isAborted = (error: unknown, signal?: AbortSignal) =>
+  signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')

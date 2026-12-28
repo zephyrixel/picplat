@@ -1,7 +1,8 @@
 use super::{upload, AppState};
 use crate::{
     catalog::CatalogStore,
-    error::{api_error, catalog_failure, ApiResult},
+    error::{api_error, bad_request, catalog_failure, ApiResult},
+    keys::staging_key,
     model::{digest, Metadata, MultipartSession},
     storage::{MultipartPart, Storage},
 };
@@ -39,7 +40,7 @@ fn select_multipart_parts(
                 part.part_number != actual.part_number || part.etag != actual.etag
             }))
     {
-        return Err(api_error(StatusCode::BAD_REQUEST, "分片校验值不匹配"));
+        return Err(bad_request("分片校验值不匹配"));
     }
     if parts.is_empty()
         || parts.first().is_some_and(|part| part.part_number != 1)
@@ -47,17 +48,11 @@ fn select_multipart_parts(
             .windows(2)
             .any(|pair| pair[0].part_number + 1 != pair[1].part_number)
     {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "分片未上传完整，无法合并",
-        ));
+        return Err(bad_request("分片未上传完整，无法合并"));
     }
     let total: i64 = parts.iter().map(|part| part.size).sum();
     if total != expected_size {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "分片未上传完整，无法合并",
-        ));
+        return Err(bad_request("分片未上传完整，无法合并"));
     }
     Ok(parts)
 }
@@ -74,7 +69,7 @@ pub async fn initiate(
     State(state): State<AppState>,
     Json(body): Json<Initiate>,
 ) -> ApiResult<Json<Value>> {
-    let meta = body.meta.clean()?;
+    let meta = body.meta.clean().map_err(bad_request)?;
     let chunk_size = state.config.multipart_chunk_bytes;
     if body.size == 0
         || body.size > state.config.largest_upload()
@@ -83,13 +78,10 @@ pub async fn initiate(
         return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "文件大小超过限制"));
     }
     if body.size < state.config.multipart_threshold_bytes {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "文件未达到分片上传阈值，请使用普通上传接口",
-        ));
+        return Err(bad_request("文件未达到分片上传阈值，请使用普通上传接口"));
     }
     let id = Uuid::new_v4().to_string();
-    let key = format!("_staging/{id}");
+    let key = staging_key(&id);
     let remote_id = state.storage.create_multipart_upload(&key).await?;
     let session = MultipartSession {
         key,
@@ -142,7 +134,7 @@ pub async fn part(
         || number as u64 > s.size.div_ceil(chunk)
         || bytes.len() as u64 != chunk.min(s.size - (number as u64 - 1) * chunk)
     {
-        return Err(api_error(StatusCode::BAD_REQUEST, "分片大小或编号不正确"));
+        return Err(bad_request("分片大小或编号不正确"));
     }
     Ok(Json(
         state
@@ -153,7 +145,7 @@ pub async fn part(
 }
 
 pub async fn abort(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    let _guard = state.catalog.writes.lock(id.clone()).await;
+    let _guard = state.catalog.lock_write(id.clone()).await;
     let s = session(&state, &id)?;
     state
         .storage
@@ -168,7 +160,7 @@ pub async fn complete(
     Path(id): Path<String>,
     Json(body): Json<MultipartCompleteRequest>,
 ) -> ApiResult<Json<Value>> {
-    let _guard = state.catalog.writes.lock(id.clone()).await;
+    let _guard = state.catalog.lock_write(id.clone()).await;
     let s = session(&state, &id)?;
     let parts = state
         .storage
@@ -190,13 +182,13 @@ pub async fn complete(
         || s.sha256
             .is_some_and(|hash| !hash.eq_ignore_ascii_case(&digest(&bytes)))
     {
-        return Err(api_error(StatusCode::BAD_REQUEST, "分片合并文件校验失败"));
+        return Err(bad_request("分片合并文件校验失败"));
     }
     upload::receive(&state, s.meta, bytes).await
 }
 
 pub(crate) async fn cleanup(catalog: &CatalogStore, storage: &Storage) -> anyhow::Result<()> {
-    if !storage.config.storage_configured() {
+    if !storage.configured() {
         return Ok(());
     }
     let mut after = (String::new(), String::new());
@@ -205,16 +197,17 @@ pub(crate) async fn cleanup(catalog: &CatalogStore, storage: &Storage) -> anyhow
         if batch.is_empty() {
             return Ok(());
         }
-        for (created, id, data) in batch {
-            after = (created, id.clone());
-            let _guard = catalog.writes.lock(id.clone()).await;
-            let Ok(session) = serde_json::from_str::<MultipartSession>(&data) else {
+        for expired in batch {
+            let id = expired.id;
+            after = (expired.created_at, id.clone());
+            let _guard = catalog.lock_write(id.clone()).await;
+            let Some(session) = expired.session else {
                 tracing::warn!("invalid expired multipart session");
                 continue;
             };
             // Completion can leave a staged object if the process stops after
             // the S3 merge. Both operations are idempotent on retry.
-            if session.key == format!("_staging/{id}")
+            if session.key == staging_key(&id)
                 && storage
                     .abort_multipart_upload(&session.key, &session.remote_id)
                     .await

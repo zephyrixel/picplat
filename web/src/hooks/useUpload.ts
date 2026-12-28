@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { uploadFile } from '../api'
-import { notify } from '../components/Toast'
-import { errorCode } from '../lib/apiError'
-import { fileKind } from '../lib/mediaFormats'
+import { errorCode, isAborted } from '../lib/apiError'
 import {
   clearFailedUploads,
   loadFailedUploads,
@@ -12,7 +10,12 @@ import {
 import type { UploadItem, UploadOptions, UploadReceipt } from '../types'
 import { createId } from '../utils'
 
-export function useUpload(enabled: boolean, onUploaded: (receipt: UploadReceipt, queueId: string) => Promise<void>) {
+type UploadEvents = {
+  onUploaded: (receipt: UploadReceipt, entry: UploadItem) => Promise<void>
+  onFailed: (file: File) => void
+}
+
+export function useUpload({ onUploaded, onFailed }: UploadEvents) {
   const [queue, setQueue] = useState<UploadItem[]>([])
   const controllers = useRef(new Map<string, AbortController>())
 
@@ -43,20 +46,6 @@ export function useUpload(enabled: boolean, onUploaded: (receipt: UploadReceipt,
     ])
   }, [])
 
-  useEffect(() => {
-    if (!enabled) return
-    const onPaste = (event: ClipboardEvent) => {
-      const files = Array.from(event.clipboardData?.files ?? []).filter(fileKind)
-      if (files.length) {
-        event.preventDefault()
-        addFiles(files)
-        notify.success('upload.pasted', { count: files.length })
-      }
-    }
-    window.addEventListener('paste', onPaste)
-    return () => window.removeEventListener('paste', onPaste)
-  }, [enabled, addFiles])
-
   const change = (id: string, patch: Partial<UploadItem>) =>
     setQueue((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)))
 
@@ -68,11 +57,10 @@ export function useUpload(enabled: boolean, onUploaded: (receipt: UploadReceipt,
     change(id, { status: 'uploading', progress: 1, errorCode: undefined })
     try {
       const receipt = await uploadFile(file, entry, (progress) => change(id, { progress }), controller.signal)
-      await onUploaded(receipt, id)
+      await onUploaded(receipt, entry)
       change(id, { status: 'done', progress: 100, mediaId: receipt.media.id })
-      notify.success('upload.success', { name: file.name })
     } catch (error) {
-      const cancelled = controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')
+      const cancelled = isAborted(error, controller.signal)
       const failed: UploadItem = {
         ...entry,
         status: cancelled ? 'cancelled' : 'error',
@@ -81,7 +69,7 @@ export function useUpload(enabled: boolean, onUploaded: (receipt: UploadReceipt,
       if (cancelled) await removeFailedUpload(id)
       else {
         await saveFailedUpload(failed)
-        notify.error('upload.failed', { name: file.name })
+        onFailed(file)
       }
       change(id, failed)
     } finally {

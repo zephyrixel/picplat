@@ -3,31 +3,17 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
-import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import getPort from 'get-port'
 import S3TestServer from 's3-test-server'
+import { legacyKey, legacyRenamed, seedLegacy } from './catalog'
 
 type Mode = 'open' | 'unconfigured' | 'admin' | 'signed'
-export const legacyKey = 'users/3/2026/12/26/16c55a85-ec9f-4782-991d-90c43823f15d-beach.png'
-export const legacyRenamed = '2026/12/25/c9843142-f4bf-4baf-950b-66b65ce95bf5-day.png'
 
 async function legacyCatalog(catalog: string, s3: S3TestServer) {
-  const db = new DatabaseSync(catalog)
-  db.exec(`
-    CREATE TABLE media (key TEXT PRIMARY KEY, filename TEXT, uploaded_at TEXT, moderation_status TEXT);
-    CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
-    CREATE TABLE media_tags (media_key TEXT REFERENCES media(key), tag_id INTEGER REFERENCES tags(id));
-    CREATE INDEX media_tags_tag_idx ON media_tags(tag_id);
-    INSERT INTO media VALUES ('${legacyKey}', '16c55a85-ec9f-4782-991d-90c43823f15d-beach.png', '2026-12-26T12:00:00Z', 'approved');
-    INSERT INTO media VALUES ('${legacyRenamed}', '手动改名.png', '2026-12-25T12:00:00Z', 'approved');
-    INSERT INTO media VALUES ('blocked.png', 'blocked.png', '2026-12-26T12:00:00Z', 'rejected');
-    INSERT INTO tags VALUES (1, '海');
-    INSERT INTO media_tags VALUES ('${legacyRenamed}',1);
-  `)
-  db.close()
+  seedLegacy(catalog)
   const body = await readFile(image)
   await s3.putObjects(
     bucket,

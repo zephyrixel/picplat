@@ -1,10 +1,10 @@
-use super::{media, verify, AppState};
+use super::{media, verify_management, AppState};
 use crate::{
     av,
-    error::{api_error, catalog_failure, missing, ApiResult},
+    error::{api_error, bad_request, catalog_failure, missing, ApiResult},
     format,
-    model::{digest, Blob, Kind, Media, Metadata},
-    moderation::{self, ModerationPayload, ModerationStatus},
+    model::{digest, Blob, Kind, Media, Metadata, ModerationStatus},
+    moderation::{self, ModerationPayload},
     purge::Change,
 };
 use axum::{
@@ -28,7 +28,7 @@ pub async fn upload(State(state): State<AppState>, mut form: Multipart) -> ApiRe
         match field.name() {
             Some("file") => {
                 if file.is_some() {
-                    return Err(api_error(StatusCode::BAD_REQUEST, "一次只能上传一个文件"));
+                    return Err(bad_request("一次只能上传一个文件"));
                 }
                 meta.display_name = field.file_name().unwrap_or("file").to_owned();
                 file = Some(field.bytes().await.map_err(invalid)?);
@@ -36,19 +36,15 @@ pub async fn upload(State(state): State<AppState>, mut form: Multipart) -> ApiRe
             Some("display_name") => name = Some(field.text().await.map_err(invalid)?),
             Some("visibility") => {
                 let value = field.text().await.map_err(invalid)?;
-                meta.visibility = serde_json::from_value(Value::String(value)).map_err(|_| {
-                    api_error(
-                        StatusCode::BAD_REQUEST,
-                        "visibility 必须是 public 或 unlisted",
-                    )
-                })?;
+                meta.visibility = serde_json::from_value(Value::String(value))
+                    .map_err(|_| bad_request("visibility 必须是 public 或 unlisted"))?;
             }
             Some("tags") => {
                 let text = field.text().await.map_err(invalid)?;
                 if text.trim_start().starts_with('[') {
                     meta.tags.extend(
                         serde_json::from_str::<Vec<String>>(&text)
-                            .map_err(|_| api_error(StatusCode::BAD_REQUEST, "tags 格式无效"))?,
+                            .map_err(|_| bad_request("tags 格式无效"))?,
                     );
                 } else if !text.is_empty() {
                     meta.tags.extend(text.split(',').map(str::to_owned));
@@ -62,8 +58,8 @@ pub async fn upload(State(state): State<AppState>, mut form: Multipart) -> ApiRe
     }
     let bytes = file
         .filter(|b| !b.is_empty())
-        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "未找到文件字段 file"))?;
-    receive(&state, meta.clean()?, bytes).await
+        .ok_or_else(|| bad_request("未找到文件字段 file"))?;
+    receive(&state, meta.clean().map_err(bad_request)?, bytes).await
 }
 
 pub(super) async fn receive(
@@ -110,16 +106,18 @@ pub async fn instant(
     Json(body): Json<Instant>,
 ) -> ApiResult<Json<Value>> {
     let source = state.media(&body.source_id)?;
-    verify(
-        &headers,
-        "x-management-token",
-        source.management_token_hash.as_deref(),
-    )?;
+    verify_management(&headers, &source)?;
     if !source.approved() || format::kind_for(&source.blob.content_type) != Some(source.blob.kind) {
         return Err(missing());
     }
     check_size(&state.config, source.blob.kind, source.blob.size as u64)?;
-    publish(&state, body.meta.clean()?, source.blob, None).await
+    publish(
+        &state,
+        body.meta.clean().map_err(bad_request)?,
+        source.blob,
+        None,
+    )
+    .await
 }
 
 async fn review(state: &AppState, item: &Media) -> anyhow::Result<ModerationStatus> {
@@ -151,7 +149,7 @@ async fn publish(
     getrandom::fill(&mut secret)
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "无法签发管理令牌"))?;
     let token = URL_SAFE_NO_PAD.encode(secret);
-    let _guard = state.catalog.writes.lock(blob.key.clone()).await;
+    let _guard = state.catalog.lock_write(blob.key.clone()).await;
     let existing = state.catalog.blob(&blob.sha256).map_err(catalog_failure)?;
     let fresh = existing.is_none();
     let audio = bytes.as_ref().filter(|_| blob.kind == Kind::Audio).cloned();

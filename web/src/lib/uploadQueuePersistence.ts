@@ -1,4 +1,5 @@
-import type { UploadItem } from '../types'
+import type { UploadItem, UploadOptions } from '../types'
+import { readLocal, writeLocal } from './localStorage'
 import { uploadDatabase } from './uploadDatabase'
 
 export async function loadFailedUploads(): Promise<UploadItem[]> {
@@ -49,4 +50,26 @@ export function removeFailedUpload(id: string) {
 
 export function clearFailedUploads() {
   return updateQueue((db) => db.clear('failed'))
+}
+
+// Preserve the existing lookup key and read older entries containing part data.
+// The server lists completed parts on resume, so persist only the session ID.
+export function multipartProgress(file: File, { visibility, tags }: UploadOptions) {
+  const key = `picplat-multipart:${file.name}:${file.size}:${file.lastModified}:${file.type}:${visibility}` +
+    (tags.length ? ':' + JSON.stringify(tags) : '')
+  let uploadId: string | undefined
+  const saved = readLocal(key)
+  if (saved) {
+    try {
+      const id = JSON.parse(saved)?.upload_id
+      if (typeof id === 'string') uploadId = id
+    } catch {
+      writeLocal(key, null)
+    }
+  }
+  return {
+    uploadId,
+    save: (id: string) => writeLocal(key, JSON.stringify({ upload_id: id })),
+    clear: () => writeLocal(key, null),
+  }
 }

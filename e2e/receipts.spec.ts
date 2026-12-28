@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { DatabaseSync } from 'node:sqlite'
+import { reports } from './catalog'
 import type { UploadReceipt } from '../web/src/types'
 import { expect, image, test } from './fixtures'
 import { expectNoAccountOrDeleteActions, navigate, postImage, storedReceipt, uploadImage } from './upload'
@@ -162,25 +162,19 @@ test('report from the public preview requires a reason and confirmation, without
   await expect(dialog.getByText('Confirm report')).toBeDisabled()
   await dialog.getByLabel('Reason for reporting').fill('test')
   await dialog.getByText('Cancel').click()
-  const db = new DatabaseSync(site.catalog, { readOnly: true })
-  try {
-    const reports = db.prepare('SELECT media_id, reason FROM reports')
-    expect(reports.all()).toEqual([])
-    await dialog.getByText('Report media').click()
-    await dialog.getByLabel('Reason for reporting').fill('  Inappropriate content  ')
-    const reported = page.waitForResponse('**/api/media/*/report')
-    await dialog.getByText('Confirm report').click()
-    const response = await reported
-    expect(response.status()).toBe(201)
-    expect(response.request().method()).toBe('POST')
-    expect(response.request().headers()).not.toHaveProperty('x-management-token')
-    await expect(page.getByText('Report submitted.', { exact: false })).toBeVisible()
-    expect(reports.all()).toEqual([{ media_id: media.id, reason: 'Inappropriate content' }])
-    await expect(dialog).toHaveCount(0)
-    await expect(card).toContainText(media.display_name)
-  } finally {
-    db.close()
-  }
+  expect(reports(site.catalog)).toEqual([])
+  await dialog.getByText('Report media').click()
+  await dialog.getByLabel('Reason for reporting').fill('  Inappropriate content  ')
+  const reported = page.waitForResponse('**/api/media/*/report')
+  await dialog.getByText('Confirm report').click()
+  const response = await reported
+  expect(response.status()).toBe(201)
+  expect(response.request().method()).toBe('POST')
+  expect(response.request().headers()).not.toHaveProperty('x-management-token')
+  await expect(page.getByText('Report submitted.', { exact: false })).toBeVisible()
+  expect(reports(site.catalog)).toEqual([{ media_id: media.id, reason: 'Inappropriate content' }])
+  await expect(dialog).toHaveCount(0)
+  await expect(card).toContainText(media.display_name)
 })
 
 test('mobile Chinese controls, keyboard editing and local removal confirmation', async ({ page }) => {

@@ -1,25 +1,19 @@
 import { rm } from 'node:fs/promises'
-import { DatabaseSync } from 'node:sqlite'
-import { bucket, expect, legacyKey, legacyRenamed, test } from './fixtures'
+import { catalogInfo, legacyKey, legacyMedia, legacyRenamed } from './catalog'
+import { bucket, expect, test } from './fixtures'
 
 test.use({ mode: 'admin', legacy: true })
 
 test('old links, names, tags and moderation survive one-time migration and rebuild', async ({ request, site }) => {
-  const db = new DatabaseSync(site.catalog, { readOnly: true })
-  const media = db.prepare('SELECT * FROM media WHERE legacy_key=?').get(legacyKey)!
+  const media = legacyMedia(site.catalog, legacyKey)
   expect(media.display_name).toBe('beach.png')
   expect(media.visibility).toBe('unlisted')
   expect(media.management_token_hash).toBeNull()
-  const renamed = db.prepare('SELECT * FROM media WHERE legacy_key=?').get(legacyRenamed)!
+  const renamed = legacyMedia(site.catalog, legacyRenamed)
   expect(renamed.display_name).toBe('手动改名.png')
-  expect(db.prepare(
-    'SELECT t.name FROM media_tags mt JOIN tags t ON t.id=mt.tag_id WHERE mt.media_id=? ORDER BY mt.position',
-  ).all(renamed.seq)).toEqual([{ name: '海' }])
+  expect(renamed.tags).toEqual(['海'])
   expect(renamed.created_at).toBe('2026-12-25T12:00:00Z')
-  expect(db.prepare('SELECT count(*) AS n FROM media').get()?.n).toBe(4)
-  expect(db.prepare('SELECT count(*) AS n FROM blobs').get()?.n).toBe(1)
-  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='legacy_media'").get()).toBeUndefined()
-  db.close()
+  expect(catalogInfo(site.catalog)).toMatchObject({ media: 4, blobs: 1, hasLegacyTable: false })
   for (const key of [legacyKey, legacyRenamed, 'older.png']) {
     expect((await request.get('/i/' + key)).status()).toBe(200)
     expect((await request.get('/v/' + key + '?w=24')).status()).toBe(200)

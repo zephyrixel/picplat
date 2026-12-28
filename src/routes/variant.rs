@@ -1,13 +1,12 @@
 use crate::{
-    config::AppConfig,
-    error::{api_error, ApiResult},
-    storage::variant_prefix,
-    transcode,
+    error::{bad_request, ApiResult},
+    keys,
+    watermark::Watermark,
 };
-use axum::http::StatusCode;
 use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder};
 use serde::Deserialize;
 use std::io::Cursor;
+
 #[derive(Debug, Default, Deserialize)]
 pub struct VariantQuery {
     #[serde(alias = "width", alias = "max_width")]
@@ -57,7 +56,6 @@ pub(crate) struct VariantSpec {
 
 const DEFAULT_VARIANT_QUALITY: u8 = 82;
 const MAX_VARIANT_DIMENSION: u32 = 4096;
-const MAX_VARIANT_PIXELS: u64 = 16_777_216;
 
 impl VariantQuery {
     pub(super) fn to_spec(&self, default_when_empty: bool) -> ApiResult<Option<VariantSpec>> {
@@ -68,11 +66,6 @@ impl VariantQuery {
         }
         let width = parse_variant_dimension(self.w.as_deref(), "w")?;
         let height = parse_variant_dimension(self.h.as_deref(), "h")?;
-        if let (Some(width), Some(height)) = (width, height) {
-            if u64::from(width) * u64::from(height) > MAX_VARIANT_PIXELS {
-                return Err(api_error(StatusCode::BAD_REQUEST, "变体尺寸过大"));
-            }
-        }
         let quality = self
             .q
             .as_deref()
@@ -81,9 +74,7 @@ impl VariantQuery {
                     .parse::<u8>()
                     .ok()
                     .filter(|value| (1..=100).contains(value))
-                    .ok_or_else(|| {
-                        api_error(StatusCode::BAD_REQUEST, "质量 q 必须是 1 到 100 之间的整数")
-                    })
+                    .ok_or_else(|| bad_request("质量 q 必须是 1 到 100 之间的整数"))
             })
             .transpose()?
             .unwrap_or(DEFAULT_VARIANT_QUALITY);
@@ -97,12 +88,7 @@ impl VariantQuery {
             "webp" => VariantFormat::Webp,
             "jpg" | "jpeg" => VariantFormat::Jpeg,
             "png" => VariantFormat::Png,
-            _ => {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "格式 f 只支持 webp、jpeg 或 png",
-                ))
-            }
+            _ => return Err(bad_request("格式 f 只支持 webp、jpeg 或 png")),
         };
         Ok(Some(VariantSpec {
             width,
@@ -122,36 +108,34 @@ fn parse_variant_dimension(value: Option<&str>, name: &str) -> ApiResult<Option<
         .ok()
         .filter(|value| (1..=MAX_VARIANT_DIMENSION).contains(value));
     parsed.map(Some).ok_or_else(|| {
-        api_error(
-            StatusCode::BAD_REQUEST,
-            format!("尺寸 {name} 必须是 1 到 {MAX_VARIANT_DIMENSION} 之间的整数"),
-        )
+        bad_request(format!(
+            "尺寸 {name} 必须是 1 到 {MAX_VARIANT_DIMENSION} 之间的整数"
+        ))
     })
 }
 
-pub(super) fn variant_key(key: &str, spec: VariantSpec) -> String {
-    format!(
-        "{}{}x{}-q{}.{ext}",
-        variant_prefix(key),
-        spec.width.unwrap_or(0),
-        spec.height.unwrap_or(0),
-        spec.quality,
-        ext = spec.format.extension()
-    )
+impl VariantSpec {
+    pub(super) fn cache_key(self, key: &str) -> String {
+        keys::variant_key(
+            key,
+            self.width,
+            self.height,
+            self.quality,
+            self.format.extension(),
+        )
+    }
 }
 
-pub(crate) fn encode_variant_with_watermark(
+pub(super) fn encode_variant(
     source: &[u8],
     spec: VariantSpec,
-    config: &AppConfig,
+    watermark: &Watermark,
 ) -> Result<Vec<u8>, String> {
     let image = image::load_from_memory(source).map_err(|_| "原图不是有效图片".to_owned())?;
     let image = resize_variant(image, spec.width, spec.height);
-    let image = if transcode::watermark_enabled(config, true) {
-        transcode::apply_watermark(image, config).map_err(|error| error.to_string())?
-    } else {
-        image
-    };
+    let image = watermark
+        .apply_variant(image)
+        .map_err(|error| error.to_string())?;
     encode_dynamic_variant(image, spec)
 }
 
@@ -259,7 +243,7 @@ mod tests {
         source
             .write_to(&mut source_bytes, ImageFormat::Png)
             .expect("source should encode");
-        let bytes = encode_variant_with_watermark(
+        let bytes = encode_variant(
             source_bytes.get_ref(),
             VariantSpec {
                 width: Some(120),
@@ -267,7 +251,7 @@ mod tests {
                 quality: 80,
                 format: VariantFormat::Webp,
             },
-            &AppConfig::test_defaults(":memory:".into()),
+            &crate::config::AppConfig::test_defaults().watermark,
         )
         .expect("variant should encode");
         let decoded = image::load_from_memory(&bytes).expect("variant should decode");

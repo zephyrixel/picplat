@@ -1,4 +1,4 @@
-use crate::{links::encoded_key, storage::Storage};
+use crate::links::{encoded_key, LinkPolicy};
 use anyhow::{ensure, Context};
 use reqwest::{header, redirect, Client, Method, Url};
 use serde::Serialize;
@@ -91,12 +91,12 @@ impl PurgeHook {
 pub struct PurgeQueue(mpsc::Sender<Invalidation>);
 
 impl PurgeQueue {
-    pub fn invalidate(&self, storage: &Storage, key: &str, event: Change) {
+    pub fn invalidate(&self, links: &LinkPolicy, key: &str, event: Change) {
         let path = encoded_key(key);
         let urls = [
-            storage.public_url(&format!("/i/{path}")),
-            storage.public_url(&format!("/v/{path}")),
-            storage.public_url(&format!("/i/{path}?thumbnail=1")),
+            links.public_url(&format!("/i/{path}")),
+            links.public_url(&format!("/v/{path}")),
+            links.public_url(&format!("/i/{path}?thumbnail=1")),
         ];
         let prefixes = [
             format!("{}?", urls[0]),

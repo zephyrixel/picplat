@@ -280,3 +280,71 @@ fn common_terms_and_rare_filters_preserve_page_boundaries_in_all_orders() {
         }
     }
 }
+
+impl CatalogStore {
+    pub(crate) fn expire_session(&self, id: &str) {
+        let changed = self
+            .db()
+            .unwrap()
+            .execute(
+                "UPDATE multipart_sessions SET created_at=datetime('now','-2 days') WHERE id=?",
+                [id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+}
+
+#[test]
+fn old_access_counts_roll_up_once_and_survive_paged_pruning() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = dir.path().join("catalog.sqlite");
+    seed(&Connection::open(&catalog).unwrap());
+    let store = CatalogStore::open(catalog.to_str().unwrap()).unwrap();
+    let file = dir.path().join("stats.sqlite");
+    Connection::open(&file)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE image_access(key TEXT PRIMARY KEY, direct INTEGER, variant INTEGER);
+         INSERT INTO image_access VALUES ('p',3,1),('s',2,4),('r',1,0);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1050)
+         INSERT INTO image_access SELECT printf('gone-%04d',i),1,1 FROM n;",
+        )
+        .unwrap();
+    for i in 0..2 {
+        let mut stats = AccessStore::open(file.to_str().unwrap()).unwrap();
+        stats.prune(&store).unwrap();
+        stats
+            .record_batch(&std::collections::HashMap::from([(
+                "p".into(),
+                AccessCounts {
+                    direct: 1,
+                    variant: 0,
+                },
+            )]))
+            .unwrap();
+        assert_eq!(
+            stats.counts(None).unwrap(),
+            AccessCounts {
+                direct: 1057 + i,
+                variant: 1055
+            }
+        );
+        assert_eq!(stats.counts(Some("p")).unwrap().direct, 4 + i);
+        assert_eq!(stats.counts(Some("s")).unwrap().variant, 4);
+        assert_eq!(stats.counts(Some("r")).unwrap().direct, 1);
+        assert_eq!(
+            stats.counts(Some("gone-1050")).unwrap(),
+            AccessCounts::default()
+        );
+        assert_eq!(
+            count(
+                &Connection::open(&file).unwrap(),
+                "SELECT count(*) FROM image_access"
+            ),
+            3
+        );
+    }
+    assert_eq!(count(&store.db().unwrap(), "PRAGMA user_version"), 3);
+    assert_eq!(count(&store.db().unwrap(), "SELECT count(*) FROM sqlite_schema WHERE name IN ('image_access','access_total','transcode_jobs')"), 0);
+}

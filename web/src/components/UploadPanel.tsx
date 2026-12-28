@@ -7,6 +7,7 @@ import { useUpload } from '../hooks/useUpload'
 import { parseTags, validTags } from '../lib/metadata'
 import type { UploadReceipt } from '../types'
 import { MediaFields, type Draft } from './MediaFields'
+import { notify } from './Toast'
 import { UploadDropzone } from './UploadDropzone'
 import { UploadQueueItem } from './UploadQueueItem'
 
@@ -20,7 +21,13 @@ const defaults: Draft = { visibility: 'unlisted', tags: '' }
 
 export function UploadPanel({ active, online, receipts, onUploaded }: Props) {
   const { t } = useTranslation()
-  const upload = useUpload(active, onUploaded)
+  const upload = useUpload({
+    onUploaded: async (receipt, { id, file }) => {
+      await onUploaded(receipt, id)
+      notify.success('upload.success', { name: file.name })
+    },
+    onFailed: (file) => notify.error('upload.failed', { name: file.name }),
+  })
   const [draft, setDraft] = useState(defaults)
   if (!active) return null
 

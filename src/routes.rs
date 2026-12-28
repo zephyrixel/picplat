@@ -14,7 +14,7 @@ use crate::{
     moderation,
     purge::{Change, PurgeQueue},
     stats::AccessStats,
-    storage::Storage,
+    storage::{s3_error, Storage},
     transcode::TranscodeQueue,
 };
 use axum::{
@@ -23,7 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::time::timeout;
@@ -54,7 +54,7 @@ impl AppState {
         id: &str,
         change: impl FnOnce(&mut Media) -> ApiResult<()>,
     ) -> ApiResult<Media> {
-        let _guard = self.catalog.writes.lock(self.media(id)?.blob.key).await;
+        let _guard = self.catalog.lock_write(self.media(id)?.blob.key).await;
         let previous = self.media(id)?;
         let mut item = previous.clone();
         change(&mut item)?;
@@ -69,11 +69,15 @@ impl AppState {
 
     // Called at startup or while holding the last reference's write lock.
     pub(crate) async fn reclaim(&self, key: &str) -> bool {
-        if self.storage.remove_blob(key).await.is_err()
-            || self.transcode.forget(key).is_err()
-            || self.catalog.forget_blob(key).is_err()
-        {
-            tracing::warn!(key, "blob cleanup deferred until next start");
+        let cleanup = self
+            .storage
+            .remove_blob(key)
+            .await
+            .map_err(s3_error)
+            .and_then(|_| self.transcode.forget(key))
+            .and_then(|_| self.catalog.forget_blob(key));
+        if let Err(error) = cleanup {
+            tracing::warn!(key, %error, "blob cleanup deferred until next start");
             return false;
         }
         true
@@ -86,8 +90,8 @@ impl AppState {
         &self,
         id: &str,
         authorize: impl FnOnce(&Media) -> ApiResult<()>,
-    ) -> ApiResult<axum::http::StatusCode> {
-        let _guard = self.catalog.writes.lock(self.media(id)?.blob.key).await;
+    ) -> ApiResult<StatusCode> {
+        let _guard = self.catalog.lock_write(self.media(id)?.blob.key).await;
         let item = self.media(id)?;
         authorize(&item)?;
         self.storage.delete(&item.manifest_key()).await?;
@@ -100,19 +104,27 @@ impl AppState {
         };
         self.invalidate(&item, Change::Delete);
         if last && !self.reclaim(&item.blob.key).await {
-            return Ok(axum::http::StatusCode::ACCEPTED);
+            return Ok(StatusCode::ACCEPTED);
         }
-        Ok(axum::http::StatusCode::NO_CONTENT)
+        Ok(StatusCode::NO_CONTENT)
     }
 
     fn invalidate(&self, item: &Media, event: Change) {
         if let Some(queue) = &self.purge {
-            queue.invalidate(&self.storage, &item.id, event);
+            queue.invalidate(&self.config.links, &item.id, event);
             if let Some(old) = &item.legacy_key {
-                queue.invalidate(&self.storage, old, event);
+                queue.invalidate(&self.config.links, old, event);
             }
         }
     }
+}
+
+fn verify_management(headers: &HeaderMap, item: &Media) -> ApiResult<()> {
+    verify(
+        headers,
+        "x-management-token",
+        item.management_token_hash.as_deref(),
+    )
 }
 
 fn verify(headers: &HeaderMap, name: &str, expected_hash: Option<&str>) -> ApiResult<()> {
@@ -125,32 +137,30 @@ fn verify(headers: &HeaderMap, name: &str, expected_hash: Option<&str>) -> ApiRe
 }
 
 pub async fn health(State(state): State<AppState>) -> Response {
-    let readiness = if state.config.storage_configured() {
-        match timeout(Duration::from_secs(3), state.storage.readiness()).await {
-            Ok(Ok(())) => json!({ "ready": true }),
-            Ok(Err(error)) => json!({ "ready": false, "error": error }),
-            Err(_) => json!({ "ready": false, "error": "S3 readiness check timed out" }),
-        }
+    let configured = state.storage.configured();
+    let readiness = if configured {
+        timeout(Duration::from_secs(3), state.storage.readiness())
+            .await
+            .unwrap_or_else(|_| Err("S3 readiness check timed out".into()))
     } else {
-        json!({ "ready": false, "error": "S3 未配置" })
+        Err("S3 未配置".into())
     };
-    let storage_ready = readiness
-        .get("ready")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let status = if !state.config.storage_configured() || storage_ready {
+    let healthy = !configured || readiness.is_ok();
+    let storage_ready = match readiness {
+        Ok(()) => json!({ "ready": true }),
+        Err(error) => json!({ "ready": false, "error": error }),
+    };
+    let status = if healthy {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
-    (
-        status,
-        Json(json!({
-        "status": if storage_ready || !state.config.storage_configured() { "ok" } else { "degraded" },
+    let body = json!({
+        "status": if healthy { "ok" } else { "degraded" },
         "version": env!("CARGO_PKG_VERSION"),
-        "storage_configured": state.config.storage_configured(),
-        "storage_mode": if state.config.storage_configured() { "s3" } else { "unconfigured" },
-        "storage_ready": readiness,
+        "storage_configured": configured,
+        "storage_mode": if configured { "s3" } else { "unconfigured" },
+        "storage_ready": storage_ready,
         "max_upload_bytes": state.config.max_upload_bytes,
         "max_video_upload_bytes": state.config.max_video_upload_bytes,
         "max_audio_upload_bytes": state.config.max_audio_upload_bytes,
@@ -158,11 +168,11 @@ pub async fn health(State(state): State<AppState>) -> Response {
         "multipart_threshold_bytes": state.config.multipart_threshold_bytes,
         "multipart_chunk_bytes": state.config.multipart_chunk_bytes,
         "moderation_configured": moderation::configured(&state.config),
-        "watermark_scope": state.config.watermark_scope,
-    })),
-    )
-        .into_response()
+        "watermark_scope": state.config.watermark.scope,
+    });
+    (status, Json(body)).into_response()
 }
+
 pub async fn metrics(State(state): State<AppState>) -> Response {
     match state.metrics.render() {
         Ok(body) => (

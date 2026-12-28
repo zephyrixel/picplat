@@ -2,8 +2,10 @@ use crate::{
     config::AppConfig,
     error::{api_error, ApiResult},
     format,
+    keys::{self, thumbnail_key, variant_prefix},
     model::{Blob, Media},
 };
+use anyhow::Context;
 use aws_config::{BehaviorVersion, Region};
 use aws_sdk_s3::{
     operation::get_object::GetObjectOutput,
@@ -17,7 +19,6 @@ use axum::{
     response::Response,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 use tracing::{error, info};
 
@@ -28,12 +29,27 @@ pub struct MultipartPart {
     pub size: i64,
 }
 
+pub struct LegacyObject {
+    pub bytes: Bytes,
+    pub filename: Option<String>,
+    pub uploaded: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct Storage {
-    pub config: Arc<AppConfig>,
-    pub client: Option<S3Client>,
+    config: Arc<AppConfig>,
+    client: Option<S3Client>,
 }
+
+pub fn s3_error((status, body): crate::error::ApiError) -> anyhow::Error {
+    anyhow::anyhow!("{status} {}", body.0)
+}
+
 impl Storage {
+    pub fn new(config: Arc<AppConfig>, client: Option<S3Client>) -> Self {
+        Self { config, client }
+    }
+
     pub async fn from_config(config: Arc<AppConfig>) -> Self {
         let client = if config.storage_configured() {
             let region = Region::new(config.region.clone());
@@ -56,27 +72,30 @@ impl Storage {
         } else {
             info!("S3 is not configured. Server starts in read-only setup mode")
         }
-        Self { config, client }
+        Self::new(config, client)
     }
-    pub fn require_client(&self, message: &str) -> ApiResult<&S3Client> {
+
+    pub fn configured(&self) -> bool {
+        self.config.storage_configured()
+    }
+
+    pub fn ensure_configured(&self, message: &str) -> ApiResult<()> {
+        self.require_client(message).map(|_| ())
+    }
+
+    fn require_client(&self, message: &str) -> ApiResult<&S3Client> {
         self.client
             .as_ref()
             .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, message))
     }
-    pub fn bucket(&self) -> ApiResult<&str> {
+
+    fn bucket(&self) -> ApiResult<&str> {
         self.config.bucket.as_deref().ok_or_else(|| {
             api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "S3 未配置，请设置 S3_BUCKET 后重启服务",
             )
         })
-    }
-    pub fn public_url(&self, path: &str) -> String {
-        self.config
-            .public_base_url
-            .as_ref()
-            .map(|base| format!("{}{}", base.trim_end_matches('/'), path))
-            .unwrap_or_else(|| path.to_owned())
     }
 
     pub async fn deliver(
@@ -145,16 +164,43 @@ impl Storage {
         .await
     }
 
+    pub async fn load_manifest(&self, key: &str) -> anyhow::Result<Media> {
+        let object = self.read(key).await.map_err(s3_error)?;
+        let encoded_name = object
+            .metadata()
+            .and_then(|m| m.get("display-name"))
+            .cloned();
+        let mut item: Media = serde_json::from_slice(&object.body.collect().await?.into_bytes())
+            .with_context(|| format!("invalid media manifest {key}"))?;
+        if let Some(name) = encoded_name {
+            item.meta.display_name = String::from_utf8(URL_SAFE_NO_PAD.decode(name)?)?;
+        }
+        anyhow::ensure!(
+            item.manifest_key() == key && item.blob.key.starts_with(keys::BLOB_PREFIX),
+            "invalid manifest {key}"
+        );
+        Ok(item)
+    }
+
+    pub async fn load_legacy(&self, key: &str) -> anyhow::Result<LegacyObject> {
+        let object = self.read(key).await.map_err(s3_error)?;
+        Ok(LegacyObject {
+            uploaded: object.last_modified().map(ToString::to_string),
+            filename: object.metadata().and_then(|m| m.get("filename")).cloned(),
+            bytes: object.body.collect().await?.into_bytes(),
+        })
+    }
+
     pub async fn put(
         &self,
         key: &str,
-        bytes: impl Into<ByteStream>,
+        bytes: impl Into<Bytes>,
         content_type: &str,
-        dimensions: Option<(u32, u32)>,
     ) -> ApiResult<()> {
-        self.put_with_metadata(key, bytes, content_type, dimensions, HashMap::new())
+        self.put_with_metadata(key, bytes.into(), content_type, None, HashMap::new())
             .await
     }
+
     async fn put_with_metadata(
         &self,
         key: &str,
@@ -337,7 +383,11 @@ impl Storage {
             }
         }
     }
-    pub async fn read(&self, key: &str) -> ApiResult<GetObjectOutput> {
+    pub async fn stream(&self, key: &str) -> ApiResult<impl tokio::io::AsyncRead + Unpin> {
+        Ok(self.read(key).await?.body.into_async_read())
+    }
+
+    async fn read(&self, key: &str) -> ApiResult<GetObjectOutput> {
         self.read_range(key, None).await
     }
 
@@ -432,12 +482,4 @@ impl Storage {
             })?;
         Ok(())
     }
-}
-
-pub fn thumbnail_key(key: &str) -> String {
-    format!("_thumbs/{key}.webp")
-}
-
-pub fn variant_prefix(key: &str) -> String {
-    format!("_variants/{:x}/", Sha256::digest(key.as_bytes()))
 }

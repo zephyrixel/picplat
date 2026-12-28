@@ -1,6 +1,4 @@
 use super::{media_row, CatalogStore, Media};
-use crate::error::{api_error, catalog_failure, ApiResult};
-use axum::http::StatusCode;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rusqlite::{params, Connection, Params};
 use serde::{Deserialize, Serialize};
@@ -115,9 +113,14 @@ fn list_sql<'a>(
     Ok((sql, if by_text { phrase } else { q }))
 }
 
+#[derive(Debug)]
+pub enum SearchError {
+    InvalidCursor,
+    Storage(anyhow::Error),
+}
+
 impl CatalogStore {
-    pub fn list(&self, mut search: Search) -> ApiResult<(Vec<Media>, Option<String>)> {
-        let limit = search.limit.unwrap_or(40).clamp(1, 100);
+    pub fn list(&self, mut search: Search) -> Result<(Vec<Media>, Option<String>), SearchError> {
         let after = search
             .cursor
             .take()
@@ -127,9 +130,18 @@ impl CatalogStore {
                     .ok()
                     .and_then(|raw| serde_json::from_slice::<Cursor>(&raw).ok())
                     .filter(|c| c.search == search)
-                    .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "游标无效或筛选条件已改变"))
+                    .ok_or(SearchError::InvalidCursor)
             })
             .transpose()?;
+        self.page(search, after).map_err(SearchError::Storage)
+    }
+
+    fn page(
+        &self,
+        search: Search,
+        after: Option<Cursor>,
+    ) -> anyhow::Result<(Vec<Media>, Option<String>)> {
+        let limit = search.limit.unwrap_or(40).clamp(1, 100);
         let q = search.q.trim();
         // Names and tags never contain controls. A newline separates fields in
         // gallery_documents and must not let a match span two distinct tags.
@@ -144,12 +156,10 @@ impl CatalogStore {
             String::new()
         };
         let c = after.as_ref();
-        let db = self.read().map_err(catalog_failure)?;
-        let (sql, term) =
-            list_sql(&db, &search, after.is_some(), &phrase).map_err(catalog_failure)?;
+        let db = self.read()?;
+        let (sql, term) = list_sql(&db, &search, after.is_some(), &phrase)?;
         let mut items = db
-            .prepare_cached(&sql)
-            .map_err(catalog_failure)?
+            .prepare_cached(&sql)?
             .query_map(
                 params![
                     term,
@@ -160,10 +170,8 @@ impl CatalogStore {
                     limit + 1
                 ],
                 media_row,
-            )
-            .map_err(catalog_failure)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(catalog_failure)?;
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
         let next = if items.len() > limit {
             items.pop();
             let last = &items[limit - 1];

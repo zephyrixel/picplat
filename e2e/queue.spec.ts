@@ -24,6 +24,18 @@ test('multipart retry after reload sends only the missing part', async ({ page }
   expect((await secondPart).failure()).toBeTruthy()
   await expect(page.locator('.queue')).toContainText('Cannot connect to the server')
   expect(parts).toEqual(['1', '2'])
+  const savedFields = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((key) => key.startsWith('picplat-multipart:'))!
+    const session = JSON.parse(localStorage.getItem(key)!)
+    // Older clients cached chunk sizes and ETags. The server is authoritative.
+    localStorage.setItem(key, JSON.stringify({
+      ...session,
+      chunk_size: 1024,
+      parts: [{ part_number: 2, etag: 'stale' }],
+    }))
+    return Object.keys(session)
+  })
+  expect(savedFields).toEqual(['upload_id'])
   await page.reload()
   await expect(page.locator('.queue')).toContainText('#sky #云')
   // A transient failure looking up the session must not discard the first part.

@@ -5,7 +5,7 @@ import { PencilSimpleIcon } from '@phosphor-icons/react/PencilSimple'
 import { TrashIcon } from '@phosphor-icons/react/Trash'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api } from '../api'
+import { getMedia } from '../api'
 import { errorCode } from '../lib/apiError'
 import type { MediaItem, UploadReceipt } from '../types'
 import { formatBytes, formatDate } from '../utils'
@@ -35,7 +35,7 @@ export function ReceiptRow({
   const refresh = async () => {
     setBusy(true)
     try {
-      const updated = await api<MediaItem>('/api/media/' + encodeURIComponent(media.id))
+      const updated = await getMedia(media.id)
       await onSave({ ...receipt, media: updated })
       notify.success('local.refreshed')
     } catch (e) {

@@ -3,16 +3,19 @@ mod catalog;
 mod config;
 mod error;
 mod format;
+mod keys;
 mod links;
 mod metrics;
 mod model;
 mod moderation;
 mod purge;
 mod rate;
+mod recovery;
 mod routes;
 mod stats;
 mod storage;
 mod transcode;
+mod watermark;
 
 use axum::{
     body::Body,
@@ -46,27 +49,25 @@ async fn main() -> anyhow::Result<()> {
     let config = Arc::new(config);
     let catalog = Arc::new(catalog::CatalogStore::open(&config.catalog_db_path)?);
     let storage = storage::Storage::from_config(config.clone()).await;
-    let transcode = Arc::new(transcode::TranscodeQueue::open(
-        &config.transcode_queue_db_path,
+    let transcode = Arc::new(transcode::TranscodeQueue::new(
+        catalog::JobStore::open(&config.transcode_queue_db_path)?,
         storage.clone(),
-        config.clone(),
         catalog.clone(),
-    )?);
-    catalog::migration::run(&catalog, &storage, &transcode).await?;
+        config.clone(),
+    ));
+    recovery::run(&catalog, &storage, &transcode).await?;
     let stats = config
         .stats_db_path
         .as_deref()
         .filter(|_| config.admin_token_hash.is_some())
-        .map(|path| {
-            stats::AccessStats::open(
-                path,
-                config
-                    .storage_configured()
-                    .then_some(config.catalog_db_path.as_str()),
-            )
-        })
+        .map(catalog::AccessStore::open)
         .transpose()?
-        .map(Arc::new);
+        .map(|store| {
+            Arc::new(stats::AccessStats::start(
+                store,
+                config.storage_configured().then(|| catalog.clone()),
+            ))
+        });
     let maintenance_worker = tokio::spawn(maintenance(catalog.clone(), storage.clone()));
     let app_state = AppState {
         config: config.clone(),
