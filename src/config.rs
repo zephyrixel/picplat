@@ -1,5 +1,6 @@
 use crate::{
     links::{LinkPolicy, Referers, Signing},
+    model::Kind,
     purge::PurgeHook,
 };
 use anyhow::Context;
@@ -18,6 +19,8 @@ pub struct AppConfig {
     pub catalog_db_path: String,
     pub purge_hook: Option<PurgeHook>,
     pub max_upload_bytes: u64,
+    pub max_video_upload_bytes: u64,
+    pub max_audio_upload_bytes: u64,
     pub thumbnail_max_dimension: u32,
     pub admin_token_hash: Option<String>,
     pub rate_limit_upload: u32,
@@ -82,10 +85,9 @@ impl AppConfig {
             }),
             catalog_db_path: env_or("CATALOG_DB_PATH", "./data/picplat-catalog.sqlite"),
             purge_hook,
-            max_upload_bytes: env::var("MAX_UPLOAD_BYTES")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(10 * 1024 * 1024),
+            max_upload_bytes: upload_limit("MAX_UPLOAD_BYTES", 10),
+            max_video_upload_bytes: upload_limit("MAX_VIDEO_UPLOAD_BYTES", 256),
+            max_audio_upload_bytes: upload_limit("MAX_AUDIO_UPLOAD_BYTES", 64),
             thumbnail_max_dimension: env::var("THUMBNAIL_MAX_DIMENSION")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -141,9 +143,30 @@ impl AppConfig {
             watermark_font_path: non_empty("WATERMARK_FONT_PATH"),
         })
     }
+    pub fn max_bytes(&self, kind: Kind) -> u64 {
+        match kind {
+            Kind::Image => self.max_upload_bytes,
+            Kind::Video => self.max_video_upload_bytes,
+            Kind::Audio => self.max_audio_upload_bytes,
+        }
+    }
+
+    // The transport does not know the kind until we inspect the file.
+    pub fn largest_upload(&self) -> u64 {
+        self.max_upload_bytes
+            .max(self.max_video_upload_bytes)
+            .max(self.max_audio_upload_bytes)
+    }
+
     pub fn storage_configured(&self) -> bool {
         self.bucket.is_some()
     }
+}
+fn upload_limit(name: &str, default_mib: u64) -> u64 {
+    env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default_mib * 1024 * 1024)
 }
 fn env_or(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.to_owned())
@@ -176,6 +199,8 @@ impl AppConfig {
                 .into(),
             purge_hook: None,
             max_upload_bytes: 10 * 1024 * 1024,
+            max_video_upload_bytes: 256 * 1024 * 1024,
+            max_audio_upload_bytes: 64 * 1024 * 1024,
             thumbnail_max_dimension: 640,
             admin_token_hash: None,
             rate_limit_upload: 1,

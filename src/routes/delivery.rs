@@ -10,7 +10,7 @@ use crate::{
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -21,8 +21,9 @@ pub async fn direct_link(
     method: Method,
     Path(path): Path<String>,
     Query(query): Query<VariantQuery>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
-    deliver(&state, method, &path, query, false).await
+    deliver(&state, method, &path, query, false, headers).await
 }
 
 pub async fn image_variant(
@@ -31,7 +32,7 @@ pub async fn image_variant(
     Path(path): Path<String>,
     Query(query): Query<VariantQuery>,
 ) -> ApiResult<Response> {
-    deliver(&state, method, &path, query, true).await
+    deliver(&state, method, &path, query, true, HeaderMap::new()).await
 }
 
 fn resolve(state: &AppState, path: &str) -> ApiResult<Media> {
@@ -57,8 +58,9 @@ async fn deliver(
     path: &str,
     query: VariantQuery,
     variant: bool,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
-    state.storage.require_client("S3 未配置，图片暂不可用")?;
+    state.storage.require_client("S3 未配置，媒体暂不可用")?;
     let old_thumbnail = path
         .strip_prefix("_thumbs/")
         .and_then(|v| v.strip_suffix(".webp"));
@@ -66,15 +68,27 @@ async fn deliver(
     if !item.approved() {
         return Err(missing());
     }
-    let key = &item.blob.key;
+    let blob = &item.blob;
+    let key = &blob.key;
     let spec = query.to_spec(variant)?;
+    if spec.is_some() && !blob.can_transform() {
+        return Err(api_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "只有可解码的图片支持变体",
+        ));
+    }
     let thumb = !variant && (query.thumbnail.as_deref() == Some("1") || old_thumbnail.is_some());
     let mut response = if thumb {
-        state.storage.deliver(&thumbnail_key(key)).await?
+        if !blob.can_thumbnail() {
+            return Err(missing());
+        }
+        state
+            .storage
+            .deliver(&thumbnail_key(key), "image/webp", None)
+            .await?
     } else if let Some(spec) = spec {
         deliver_variant(state, key, spec).await?
-    } else if crate::transcode::watermark_enabled(&state.config, false) && item.blob.width.is_some()
-    {
+    } else if crate::transcode::watermark_enabled(&state.config, false) && blob.can_transform() {
         let source = state.storage.get_object(key).await?;
         let config = state.config.clone();
         let bytes = tokio::task::spawn_blocking(move || {
@@ -102,7 +116,31 @@ async fn deliver(
         })??;
         ([(header::CONTENT_TYPE, "image/webp")], Bytes::from(bytes)).into_response()
     } else {
-        state.storage.deliver(key).await?
+        // Only an unmodified original has the blob's byte offsets. Range
+        // never bypasses watermarking or selects an unrelated representation.
+        let range = if method == Method::GET && headers.contains_key(header::RANGE) {
+            let Some(range) = single_range(&headers, blob.size as u64) else {
+                return Ok((
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [
+                        (header::ACCEPT_RANGES, "bytes".to_owned()),
+                        (header::CONTENT_RANGE, format!("bytes */{}", blob.size)),
+                    ],
+                )
+                    .into_response());
+            };
+            Some(range)
+        } else {
+            None
+        };
+        let mut response = state
+            .storage
+            .deliver(key, &blob.content_type, range)
+            .await?;
+        response
+            .headers_mut()
+            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        response
     };
     let disposition = if query.download.as_deref() == Some("1")
         || response.headers().contains_key(header::CONTENT_DISPOSITION)
@@ -137,15 +175,45 @@ async fn deliver(
     Ok(response)
 }
 
+fn single_range(headers: &HeaderMap, size: u64) -> Option<String> {
+    let mut values = headers.get_all(header::RANGE).iter();
+    let (unit, span) = values.next()?.to_str().ok()?.split_once('=')?;
+    if values.next().is_some() || !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let last = size.checked_sub(1)?;
+    let (start, end) = span.split_once('-')?;
+    fn number(s: &str) -> Option<u64> {
+        if s.starts_with('+') {
+            return None;
+        }
+        s.parse().ok()
+    }
+    let (start, end) = match (start, end) {
+        ("", suffix) => (size.saturating_sub(number(suffix)?), last),
+        (start, "") => (number(start)?, last),
+        (start, end) => (number(start)?, number(end)?.min(last)),
+    };
+    (start <= end).then(|| format!("bytes={start}-{end}"))
+}
+
 async fn deliver_variant(state: &AppState, key: &str, spec: VariantSpec) -> ApiResult<Response> {
     let storage = &state.storage;
     let cache_key = variant_key(key, spec);
-    match storage.deliver(&cache_key).await {
+    match storage
+        .deliver(&cache_key, spec.format.content_type(), None)
+        .await
+    {
         Err((StatusCode::NOT_FOUND, _)) => {}
         result => return result,
     }
     let _guard = state.catalog.writes.lock(key.to_owned()).await;
-    if !state.catalog.has_source(key).map_err(catalog_failure)? {
+    if state
+        .catalog
+        .source(key)
+        .map_err(catalog_failure)?
+        .is_none()
+    {
         return Err(missing());
     }
     let source = storage.get_object(key).await?;

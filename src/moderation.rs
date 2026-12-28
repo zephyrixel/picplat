@@ -1,4 +1,4 @@
-use crate::config::AppConfig;
+use crate::{config::AppConfig, model::Kind};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -11,6 +11,8 @@ pub struct ModerationPayload<'a> {
     pub sha256: &'a str,
     pub size: i64,
     pub content_type: &'a str,
+    pub kind: Kind,
+    pub duration: Option<f64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
@@ -110,6 +112,8 @@ mod tests {
                 sha256: "digest",
                 size: 3,
                 content_type: "image/png",
+                kind: Kind::Image,
+                duration: None,
                 width: Some(1),
                 height: Some(1),
             },

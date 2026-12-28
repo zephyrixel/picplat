@@ -121,6 +121,8 @@ mod tests {
                 key: "_blobs/x.png".into(),
                 size: 10,
                 content_type: "image/png".into(),
+                kind: crate::model::Kind::Image,
+                duration: None,
                 width: Some(16),
                 height: Some(9),
             },
@@ -203,9 +205,9 @@ mod tests {
             let row = db.get(id).unwrap().unwrap();
             assert_eq!(db.remove(&row).unwrap(), id == "rejected");
         }
-        assert!(!db.has_blob("x").unwrap());
+        assert!(db.blob("x").unwrap().is_none());
         assert_eq!(db.unused_blobs().unwrap(), ["_blobs/x.png"]);
-        assert!(!db.has_source("_blobs/x.png").unwrap());
+        assert!(db.source("_blobs/x.png").unwrap().is_none());
         db.forget_blob("_blobs/x.png").unwrap();
         assert!(db.unused_blobs().unwrap().is_empty());
     }

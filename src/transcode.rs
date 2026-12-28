@@ -1,6 +1,8 @@
 use crate::{
+    av,
     catalog::CatalogStore,
     config::AppConfig,
+    model::{Blob, Kind},
     storage::{thumbnail_key, Storage},
 };
 use ab_glyph::{FontArc, PxScale};
@@ -94,7 +96,11 @@ impl TranscodeQueue {
         Ok(())
     }
 
-    pub fn enqueue_thumbnail(&self, source_key: &str) -> anyhow::Result<()> {
+    pub fn enqueue_thumbnail(&self, blob: &Blob) -> anyhow::Result<()> {
+        if !blob.can_thumbnail() {
+            return Ok(());
+        }
+        let source_key = &blob.key;
         let connection = self
             .db
             .lock()
@@ -192,25 +198,43 @@ impl TranscodeQueue {
 
     async fn process_job(&self, job: &Job) -> anyhow::Result<()> {
         let _guard = self.catalog.writes.lock(job.source_key.clone()).await;
-        if !self.catalog.has_source(&job.source_key)? {
+        let Some(blob) = self.catalog.source(&job.source_key)? else {
             return self.forget(&job.source_key);
-        }
-        let source = self
-            .storage
-            .get_object(&job.source_key)
-            .await
-            .map_err(|_| anyhow::anyhow!("读取原图失败"))?;
-        let config = self.config.clone();
-        let bytes = tokio::task::spawn_blocking(move || {
-            let image = image::load_from_memory(&source).context("原图不是可处理的图片")?;
-            let image = if watermark_enabled(&config, true) {
-                apply_watermark(image, &config)?
-            } else {
-                image
-            };
-            encode_thumbnail(&image, config.thumbnail_max_dimension).context("生成缩略图失败")
-        })
-        .await??;
+        };
+        let bytes = if blob.kind == Kind::Video {
+            if !av::has_ffmpeg().await {
+                return self.forget(&job.source_key);
+            }
+            let object = self
+                .storage
+                .read(&blob.key)
+                .await
+                .map_err(|_| anyhow::anyhow!("读取视频失败"))?;
+            av::cover(
+                object.body.into_async_read(),
+                self.config.thumbnail_max_dimension,
+            )
+            .await?
+        } else if blob.can_transform() {
+            let source = self
+                .storage
+                .get_object(&blob.key)
+                .await
+                .map_err(|_| anyhow::anyhow!("读取原图失败"))?;
+            let config = self.config.clone();
+            tokio::task::spawn_blocking(move || {
+                let image = image::load_from_memory(&source).context("原图不是可处理的图片")?;
+                let image = if watermark_enabled(&config, true) {
+                    apply_watermark(image, &config)?
+                } else {
+                    image
+                };
+                encode_thumbnail(&image, config.thumbnail_max_dimension).context("生成缩略图失败")
+            })
+            .await??
+        } else {
+            return self.forget(&job.source_key);
+        };
         self.storage
             .put(&thumbnail_key(&job.source_key), bytes, "image/webp", None)
             .await

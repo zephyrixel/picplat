@@ -76,7 +76,7 @@ pub async fn initiate(
     let meta = body.meta.clean()?;
     let chunk_size = state.config.multipart_chunk_bytes;
     if body.size == 0
-        || body.size > state.config.max_upload_bytes
+        || body.size > state.config.largest_upload()
         || body.size.div_ceil(chunk_size as u64) > 10000
     {
         return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "文件大小超过限制"));

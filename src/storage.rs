@@ -1,6 +1,7 @@
 use crate::{
     config::AppConfig,
     error::{api_error, ApiResult},
+    format,
     model::{Blob, Media},
 };
 use aws_config::{BehaviorVersion, Region};
@@ -78,28 +79,41 @@ impl Storage {
             .unwrap_or_else(|| path.to_owned())
     }
 
-    pub async fn deliver(&self, key: &str) -> ApiResult<Response> {
-        let object = self.read(key).await?;
-        // Only serve inert image types inline on the application's origin.
-        let content_type = object
-            .content_type()
-            .filter(|kind| {
-                matches!(
-                    *kind,
-                    "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-                )
-            })
-            .unwrap_or("application/octet-stream");
-        let mut builder = Response::builder().header(header::CONTENT_TYPE, content_type);
-        if content_type == "application/octet-stream" {
-            builder = builder.header(header::CONTENT_DISPOSITION, "attachment");
+    pub async fn deliver(
+        &self,
+        key: &str,
+        mime: &str,
+        range: Option<String>,
+    ) -> ApiResult<Response> {
+        let partial = range.is_some();
+        let object = self.read_range(key, range).await?;
+        // Use the catalog's sniffed MIME, never object headers or URL suffixes.
+        let mut builder = Response::builder();
+        if format::kind_for(mime).is_some() {
+            builder = builder.header(header::CONTENT_TYPE, mime);
+        } else {
+            builder = builder
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(header::CONTENT_DISPOSITION, "attachment");
+        }
+        if mime == format::SVG {
+            builder = builder.header(header::CONTENT_SECURITY_POLICY,
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'");
+        }
+        if partial {
+            let range = object.content_range().ok_or_else(|| {
+                api_error(StatusCode::BAD_GATEWAY, "对象存储未返回请求的字节范围")
+            })?;
+            builder = builder
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_RANGE, range);
         }
         if let Some(size) = object.content_length() {
             builder = builder.header(header::CONTENT_LENGTH, size);
         }
-        Ok(builder
+        builder
             .body(Body::new(object.body.into_inner()))
-            .expect("valid image response headers"))
+            .map_err(|_| api_error(StatusCode::BAD_GATEWAY, "对象存储响应头无效"))
     }
 
     pub async fn save_blob(&self, blob: &Blob, bytes: Bytes) -> ApiResult<()> {
@@ -321,11 +335,16 @@ impl Storage {
         Ok(())
     }
     pub async fn read(&self, key: &str) -> ApiResult<GetObjectOutput> {
-        let client = self.require_client("S3 未配置，图片暂不可用")?;
+        self.read_range(key, None).await
+    }
+
+    async fn read_range(&self, key: &str, range: Option<String>) -> ApiResult<GetObjectOutput> {
+        let client = self.require_client("S3 未配置，媒体暂不可用")?;
         client
             .get_object()
             .bucket(self.bucket()?)
             .key(key)
+            .set_range(range)
             .send()
             .await
             .map_err(|error| {
@@ -333,10 +352,10 @@ impl Storage {
                     .raw_response()
                     .is_some_and(|res| res.status().as_u16() == 404)
                 {
-                    api_error(StatusCode::NOT_FOUND, "图片不存在")
+                    api_error(StatusCode::NOT_FOUND, "媒体不存在")
                 } else {
                     error!(%error, key, "S3 object read failed");
-                    api_error(StatusCode::BAD_GATEWAY, "无法读取原图，请检查 S3 配置")
+                    api_error(StatusCode::BAD_GATEWAY, "无法读取文件，请检查 S3 配置")
                 }
             })
     }
@@ -350,7 +369,7 @@ impl Storage {
             .map(|body| body.into_bytes())
             .map_err(|error| {
                 error!(error = %error, key, "S3 object stream failed");
-                api_error(StatusCode::BAD_GATEWAY, "读取原图失败")
+                api_error(StatusCode::BAD_GATEWAY, "读取文件失败")
             })
     }
     pub async fn list(&self, prefix: &str) -> ApiResult<Vec<String>> {

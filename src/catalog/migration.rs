@@ -1,7 +1,8 @@
 //! One-time conversion and recovery. No request handler ever infers a name from a key.
 use super::CatalogStore;
 use crate::{
-    model::{digest, Blob, Media, Metadata},
+    format,
+    model::{digest, Blob, Kind, Media, Metadata},
     storage::Storage,
     transcode::TranscodeQueue,
 };
@@ -123,11 +124,14 @@ async fn import_legacy(
     let uploaded = object.last_modified().map(ToString::to_string);
     let filename = object.metadata().and_then(|m| m.get("filename")).cloned();
     let bytes = object.body.collect().await?.into_bytes();
-    let (blob, bytes) = match Blob::prepare(bytes.clone()) {
-        Ok(pair) => pair,
+    let (blob, bytes) = match format::sniff(&bytes)
+        .filter(|f| f.kind == Kind::Image)
+        .and_then(|f| Blob::prepare(bytes.clone(), f).ok())
+    {
+        Some(pair) => pair,
         // Old installations could store arbitrary attachments. Keep such links
         // working as downloads, never serve them as active inline content.
-        Err(_) => {
+        None => {
             let sha256 = digest(&bytes);
             (
                 Blob {
@@ -135,6 +139,8 @@ async fn import_legacy(
                     sha256,
                     size: bytes.len() as i64,
                     content_type: "application/octet-stream".into(),
+                    kind: Kind::Image,
+                    duration: None,
                     width: None,
                     height: None,
                 },
@@ -161,7 +167,7 @@ async fn import_legacy(
     if let Some(status) = old.status {
         item.moderation_status = status;
     }
-    let new_blob = !store.has_blob(&item.blob.sha256)?;
+    let new_blob = store.blob(&item.blob.sha256)?.is_none();
     if new_blob {
         storage
             .save_blob(&item.blob, bytes)
@@ -170,8 +176,8 @@ async fn import_legacy(
     }
     storage.save_manifest(&item).await.map_err(s3_error)?;
     store.insert(&item)?;
-    if new_blob && item.blob.width.is_some() {
-        queue.enqueue_thumbnail(&item.blob.key)?;
+    if new_blob {
+        queue.enqueue_thumbnail(&item.blob)?;
     }
     Ok(())
 }

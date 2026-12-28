@@ -64,7 +64,7 @@ impl Signing {
             .and_then(|v| v.parse::<i64>().ok())
             .ok_or_else(invalid)?;
         if now >= expires {
-            return Err(api_error(StatusCode::GONE, "图片链接已过期，请重新获取"));
+            return Err(api_error(StatusCode::GONE, "媒体链接已过期，请重新获取"));
         }
         Ok(())
     }

@@ -11,5 +11,5 @@ pub fn catalog_failure(error: impl std::fmt::Display) -> (StatusCode, Json<Value
     api_error(StatusCode::INTERNAL_SERVER_ERROR, "元数据存储暂不可用")
 }
 pub fn missing() -> (StatusCode, Json<Value>) {
-    api_error(StatusCode::NOT_FOUND, "图片不存在")
+    api_error(StatusCode::NOT_FOUND, "媒体不存在")
 }

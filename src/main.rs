@@ -1,6 +1,8 @@
+mod av;
 mod catalog;
 mod config;
 mod error;
+mod format;
 mod links;
 mod metrics;
 mod model;
@@ -115,7 +117,7 @@ async fn shutdown_signal() {
 fn router(app_state: AppState) -> Router {
     let config = &app_state.config;
     let max_body =
-        usize::try_from(config.max_upload_bytes.saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
+        usize::try_from(config.largest_upload().saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
     let mut api = Router::new()
         .route("/media", get(media::list))
         .route("/media/:id", get(media::get).patch(media::patch))
@@ -259,8 +261,7 @@ async fn security_headers(request: Request<Body>, next: Next) -> Response {
         header::HeaderName::from_static("permissions-policy"),
         axum::http::HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
+    headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(
         axum::http::HeaderValue::from_static(
             "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self'",
         ),

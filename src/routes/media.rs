@@ -35,15 +35,23 @@ pub(super) fn view(state: &AppState, item: &Media) -> Value {
         "moderation_status": item.moderation_status,
         "size": blob.size,
         "content_type": blob.content_type,
+        "kind": blob.kind,
+        "duration": blob.duration,
         "width": blob.width,
         "height": blob.height,
         "url": state.storage.public_url(&direct),
         "download_url": state.storage.public_url(&link(format!("/i/{id}?download=1"))),
     });
-    if blob.width.is_some() {
+    let image = blob.can_transform();
+    if image {
         value["variant_url"] = json!(state.storage.public_url(&link(format!("/v/{id}"))));
-        value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
-        if let Ok(Some(job)) = state.transcode.status_for(&blob.key) {
+    }
+    if blob.can_thumbnail() {
+        let job = state.transcode.status_for(&blob.key).ok().flatten();
+        if image || job.as_ref().is_some_and(|j| j.status == "succeeded") {
+            value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
+        }
+        if let Some(job) = job {
             value["transcode_status"] = json!(job);
         }
     }

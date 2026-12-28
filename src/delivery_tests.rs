@@ -53,6 +53,26 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
             Method::GET if path.ends_with("/missing.png") || path.ends_with("/1x0-q82.webp") => {
                 StatusCode::NOT_FOUND.into_response()
             }
+            Method::GET if request.headers().contains_key(header::RANGE) => {
+                // Only the requested part is ever available to the SDK.
+                let range = request.headers()[header::RANGE].to_str().unwrap();
+                let (start, end) = range
+                    .strip_prefix("bytes=")
+                    .unwrap()
+                    .split_once('-')
+                    .unwrap();
+                let part =
+                    &"image"[start.parse::<usize>().unwrap()..=end.parse::<usize>().unwrap()];
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    [(header::CONTENT_RANGE, format!("bytes {start}-{end}/5"))],
+                    part,
+                )
+                    .into_response()
+            }
+            Method::GET if path.ends_with(".mp4") => VIDEO.into_response(),
+            Method::GET if path.ends_with(".wav") => AUDIO.into_response(),
+            Method::GET if path.ends_with(".svg") => SVG.into_response(),
             Method::GET if path.ends_with("/source.png") => {
                 ([(header::CONTENT_TYPE, "image/png")], test_png()).into_response()
             }
@@ -106,6 +126,8 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
                 sha256: key.into(),
                 size: 5,
                 content_type: "image/png".into(),
+                kind: crate::model::Kind::Image,
+                duration: None,
                 width: Some(2),
                 height: Some(2),
             },
@@ -535,6 +557,8 @@ async fn moderation_runs_on_every_upload_without_deleting_shared_bytes() {
 async fn size_limits_precede_storage_writes() {
     let mut c = config();
     c.max_upload_bytes = 10;
+    c.max_audio_upload_bytes = 10;
+    c.max_video_upload_bytes = 10;
     let (state, seen) = state(c).await;
     let app = router(state);
     assert_eq!(
@@ -556,4 +580,219 @@ async fn size_limits_precede_storage_writes() {
         StatusCode::PAYLOAD_TOO_LARGE
     );
     assert_eq!(seen.load(Ordering::SeqCst), 0);
+}
+
+// One green MPEG-4 frame and 10 ms of silent PCM, with no external codecs
+// required for the upload, routing or authorization tests.
+const VIDEO: &[u8] = include_bytes!("testdata/frame.mp4");
+const AUDIO: &[u8] = include_bytes!("testdata/silence.wav");
+const SVG: &[u8] = br#"<?xml version="1.0"?><!--ok-->
+<svg xmlns="http://www.w3.org/2000/svg" onload="void 0"><script>void 0</script></svg>"#;
+
+#[tokio::test]
+async fn direct_ranges_are_single_s3_reads_and_keep_cache_policy() {
+    let (state, seen) = state(config()).await;
+    let app = router(state);
+    let full = send(&app, Request::get("/i/a.png")).await;
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(full.headers()[header::ACCEPT_RANGES], "bytes");
+    assert!(!full.headers().contains_key(header::CONTENT_RANGE));
+    for (range, content_range, body) in [
+        ("bytes=1-3", "bytes 1-3/5", "mag"),
+        ("bytes=2-", "bytes 2-4/5", "age"),
+        ("bytes=-2", "bytes 3-4/5", "ge"),
+        ("bytes=-99", "bytes 0-4/5", "image"),
+        ("bytes=4-90", "bytes 4-4/5", "e"),
+    ] {
+        let response = send(
+            &app,
+            Request::get("/i/a.png?download=1").header(header::RANGE, range),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        let h = response.headers();
+        assert_eq!(h[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(h[header::CONTENT_RANGE], content_range);
+        assert_eq!(h[header::CONTENT_LENGTH], body.len().to_string());
+        assert_eq!(
+            h[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        assert!(h[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment"));
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            body
+        );
+    }
+    for range in [
+        "bytes=1-2,3-4",
+        "bytes=-0",
+        "bytes=5-",
+        "bytes=2-1",
+        "bytes=bad",
+        "bytes=-",
+        "bytes=+1-3",
+    ] {
+        let response = send(&app, Request::get("/i/a.png").header(header::RANGE, range)).await;
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */5");
+    }
+    let duplicate = Request::get("/i/a.png")
+        .header(header::RANGE, "bytes=0-1")
+        .header(header::RANGE, "bytes=2-");
+    assert_eq!(
+        send(&app, duplicate).await.status(),
+        StatusCode::RANGE_NOT_SATISFIABLE
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 6);
+}
+
+#[tokio::test]
+async fn ranges_obey_signatures_and_referers_before_s3() {
+    let mut c = config();
+    let signer = Signing::new(&Uuid::new_v4().to_string(), 3600).unwrap();
+    c.links.signing = Some(signer.clone());
+    c.links.referers = Some(Referers::new("example.org", false, None).unwrap());
+    let (state, seen) = state(c).await;
+    let app = router(state);
+    let url = signer.sign("/i/a.png", chrono::Utc::now().timestamp() + 60);
+    let range = |url: &str| Request::get(url).header(header::RANGE, "bytes=0-1");
+    for request in [
+        range("/i/a.png").header(header::REFERER, "https://example.org"),
+        range(&url),
+    ] {
+        assert_eq!(send(&app, request).await.status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    let allowed = send(
+        &app,
+        range(&url).header(header::REFERER, "https://example.org"),
+    )
+    .await;
+    assert_eq!(allowed.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        allowed.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn sniffing_ignores_declared_png_and_rejects_spoofed_media_before_storage() {
+    let (state, seen) = state(config()).await;
+    let app = router(state);
+    for fake in [
+        b"arbitrary data".as_slice(),
+        b"\x89PNG\r\n\x1a\nnot a PNG",
+        b"<html><svg/></html>",
+        b"<svgx/>",
+        b"<svg>",
+        b"<svg xmlns='urn:wrong'/>",
+        b"ID3fake",
+        b"OggS",
+        b"\0\0\0\x14ftypfake",
+        b"%PDF-1.6",
+    ] {
+        let response = app.clone().oneshot(form_upload(fake)).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{fake:?}"
+        );
+    }
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    for (bytes, kind, mime) in [
+        (test_png().as_slice(), "image", "image/png"),
+        (VIDEO, "video", "video/mp4"),
+        (AUDIO, "audio", "audio/wav"),
+    ] {
+        let receipt = json_body(app.clone().oneshot(form_upload(bytes)).await.unwrap()).await;
+        let media = &receipt["media"];
+        assert_eq!(media["kind"], kind);
+        assert_eq!(media["content_type"], mime);
+        assert!(media.get("duration").is_some());
+        if kind == "image" {
+            assert_eq!(media["duration"], Value::Null);
+        }
+        let id = media["id"].as_str().unwrap();
+        let view = json_body(send(&app, Request::get(format!("/api/media/{id}"))).await).await;
+        assert_eq!(view, *media);
+    }
+}
+
+#[tokio::test]
+async fn only_decodable_images_can_use_variants_and_watermarks() {
+    let mut c = config();
+    c.watermark_scope = "both".into();
+    c.watermark_image_path = Some("/no/such/watermark".into());
+    let (state, seen) = state(c).await;
+    let app = router(state.clone());
+    for (bytes, mime) in [
+        (SVG, "image/svg+xml"),
+        (VIDEO, "video/mp4"),
+        (AUDIO, "audio/wav"),
+    ] {
+        let receipt = json_body(app.clone().oneshot(form_upload(bytes)).await.unwrap()).await;
+        let media = &receipt["media"];
+        let id = media["id"].as_str().unwrap();
+        assert!(media.get("variant_url").is_none());
+        assert!(media.get("thumbnail_url").is_none());
+        if bytes != VIDEO {
+            assert!(media.get("transcode_status").is_none());
+        }
+        let before = seen.load(Ordering::SeqCst);
+        for path in [format!("/v/{id}"), format!("/i/{id}?w=4")] {
+            assert_eq!(
+                send(&app, Request::get(path)).await.status(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE
+            );
+        }
+        assert_eq!(seen.load(Ordering::SeqCst), before);
+        let response = send(&app, Request::get(format!("/i/{id}.jpg"))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+        if bytes == SVG {
+            assert_eq!(media["kind"], "image");
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap();
+            assert!(csp.starts_with("sandbox;") && csp.contains("default-src 'none'"));
+        }
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            bytes
+        );
+    }
+}
+
+#[tokio::test]
+async fn upload_limits_follow_sniffed_kind() {
+    let mut c = config();
+    c.max_upload_bytes = 1;
+    c.max_video_upload_bytes = VIDEO.len() as u64;
+    c.max_audio_upload_bytes = AUDIO.len() as u64 - 1;
+    let (state, seen) = state(c).await;
+    let app = router(state);
+    for bytes in [AUDIO, SVG, test_png().as_slice()] {
+        assert_eq!(
+            app.clone()
+                .oneshot(form_upload(bytes))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        app.oneshot(form_upload(VIDEO)).await.unwrap().status(),
+        StatusCode::OK
+    );
 }

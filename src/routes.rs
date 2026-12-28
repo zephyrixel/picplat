@@ -126,6 +126,8 @@ pub async fn health(State(state): State<AppState>) -> Response {
         "storage_mode": if state.config.storage_configured() { "s3" } else { "unconfigured" },
         "storage_ready": readiness,
         "max_upload_bytes": state.config.max_upload_bytes,
+        "max_video_upload_bytes": state.config.max_video_upload_bytes,
+        "max_audio_upload_bytes": state.config.max_audio_upload_bytes,
         "thumbnail_max_dimension": state.config.thumbnail_max_dimension,
         "multipart_threshold_bytes": state.config.multipart_threshold_bytes,
         "multipart_chunk_bytes": state.config.multipart_chunk_bytes,

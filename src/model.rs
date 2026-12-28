@@ -1,4 +1,7 @@
-use crate::error::{api_error, ApiResult};
+use crate::{
+    error::{api_error, ApiResult},
+    format::{self, Format},
+};
 use axum::{body::Bytes, http::StatusCode};
 use chrono::{SecondsFormat, Utc};
 use image::{ImageFormat, ImageReader};
@@ -25,12 +28,35 @@ impl Visibility {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Image,
+    Video,
+    Audio,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Blob {
     pub sha256: String,
     pub key: String,
     pub size: i64,
     pub content_type: String,
+    #[serde(default)]
+    pub kind: Kind,
+    /// Duration in seconds, including any fractional part reported by ffprobe.
+    pub duration: Option<f64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
@@ -40,41 +66,49 @@ pub fn digest(bytes: &[u8]) -> String {
 }
 
 impl Blob {
-    // Only these bytes may be persisted or used for deduplication. Container
-    // editing preserves the encoded image data, including animation frames.
-    pub fn prepare(bytes: Bytes) -> anyhow::Result<(Self, Bytes)> {
-        let format = image::guess_format(&bytes)?;
-        let ext = match format {
-            ImageFormat::Jpeg => "jpg",
-            ImageFormat::Png => "png",
-            ImageFormat::Gif => "gif",
-            ImageFormat::WebP => "webp",
-            _ => anyhow::bail!("unsupported image format"),
-        };
-        let bytes = if format == ImageFormat::Gif {
-            bytes
-        } else {
-            let mut image =
-                DynImage::from_bytes(bytes)?.ok_or_else(|| anyhow::anyhow!("invalid container"))?;
-            image.set_exif(None);
-            image.encoder().bytes()
-        };
-        let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(128 * 1024 * 1024);
-        limits.max_image_width = Some(16384);
-        limits.max_image_height = Some(16384);
-        reader.limits(limits);
-        let image = reader.decode()?;
+    pub fn can_transform(&self) -> bool {
+        self.kind == Kind::Image && format::decoder(&self.content_type).is_some()
+    }
+
+    pub fn can_thumbnail(&self) -> bool {
+        self.kind == Kind::Video || self.can_transform()
+    }
+
+    // The digest, size and key always describe the bytes that will be persisted.
+    pub fn prepare(mut bytes: Bytes, format: Format) -> anyhow::Result<(Self, Bytes)> {
+        let mut dimensions = None;
+        if let Some(decoder) = format::decoder(&format.mime) {
+            // Editing these containers preserves encoded pixels and animation frames.
+            if matches!(
+                decoder,
+                ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP
+            ) {
+                let mut image = DynImage::from_bytes(bytes)?
+                    .ok_or_else(|| anyhow::anyhow!("invalid container"))?;
+                image.set_exif(None);
+                bytes = image.encoder().bytes();
+            }
+            let mut reader = ImageReader::with_format(Cursor::new(&bytes), decoder);
+            let mut limits = image::Limits::default();
+            limits.max_alloc = Some(128 * 1024 * 1024);
+            limits.max_image_width = Some(16384);
+            limits.max_image_height = Some(16384);
+            reader.limits(limits);
+            let image = reader.decode()?;
+            dimensions = Some((image.width(), image.height()));
+        }
         let sha256 = digest(&bytes);
+        let (width, height) = dimensions.unzip();
         Ok((
             Self {
-                key: format!("_blobs/{sha256}.{ext}"),
+                key: format!("_blobs/{sha256}.{}", format.extension),
                 sha256,
                 size: bytes.len() as i64,
-                content_type: format.to_mime_type().into(),
-                width: Some(image.width()),
-                height: Some(image.height()),
+                content_type: format.mime,
+                kind: format.kind,
+                duration: None,
+                width,
+                height,
             },
             bytes,
         ))
@@ -206,7 +240,8 @@ mod tests {
             container.set_exif(Some(Bytes::from_static(b"II\x2a\0private GPS data")));
             let input = container.encoder().bytes();
             let before = digest(&input);
-            let (blob, bytes) = Blob::prepare(input).unwrap();
+            let (blob, bytes) =
+                Blob::prepare(input.clone(), format::sniff(&input).unwrap()).unwrap();
             assert_ne!(before, blob.sha256);
             assert_eq!(blob.sha256, digest(&bytes));
             assert_eq!(blob.size, bytes.len() as i64);
@@ -216,7 +251,12 @@ mod tests {
                 .unwrap()
                 .exif()
                 .is_none());
-            assert_eq!(bytes, Blob::prepare(clean).unwrap().1);
+            assert_eq!(
+                bytes,
+                Blob::prepare(clean.clone(), format::sniff(&clean).unwrap())
+                    .unwrap()
+                    .1
+            );
         }
         assert_eq!(
             digest(b"picplat"),

@@ -2,7 +2,7 @@ pub mod migration;
 mod search;
 pub use search::Search;
 
-use crate::model::{Blob, Media, Metadata, MultipartSession, Visibility};
+use crate::model::{Blob, Kind, Media, Metadata, MultipartSession, Visibility};
 use keyed_lock::r#async::KeyedLock;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::{
@@ -20,7 +20,7 @@ pub struct CatalogStore {
 
 const SELECT_MEDIA: &str = "
  SELECT m.id,m.display_name,m.visibility,m.tags,m.management_token_hash,m.created_at,
-        m.moderation_status,m.legacy_key,b.sha256,b.storage_key,b.size,b.content_type,b.width,b.height
+        m.moderation_status,m.legacy_key,b.*
  FROM media m JOIN blobs b ON b.sha256=m.blob_id";
 
 fn media_row(row: &Row<'_>) -> rusqlite::Result<Media> {
@@ -42,14 +42,24 @@ fn media_row(row: &Row<'_>) -> rusqlite::Result<Media> {
         created_at: row.get(5)?,
         moderation_status: row.get(6)?,
         legacy_key: row.get(7)?,
-        blob: Blob {
-            sha256: row.get(8)?,
-            key: row.get(9)?,
-            size: row.get(10)?,
-            content_type: row.get(11)?,
-            width: row.get(12)?,
-            height: row.get(13)?,
+        blob: blob_row(row)?,
+    })
+}
+
+fn blob_row(row: &Row<'_>) -> rusqlite::Result<Blob> {
+    Ok(Blob {
+        sha256: row.get("sha256")?,
+        key: row.get("storage_key")?,
+        size: row.get("size")?,
+        content_type: row.get("content_type")?,
+        width: row.get("width")?,
+        height: row.get("height")?,
+        kind: match row.get::<_, String>("kind")?.as_str() {
+            "video" => Kind::Video,
+            "audio" => Kind::Audio,
+            _ => Kind::Image,
         },
+        duration: row.get("duration")?,
     })
 }
 
@@ -96,6 +106,19 @@ impl CatalogStore {
             CREATE TABLE IF NOT EXISTS multipart_sessions (
                 id TEXT PRIMARY KEY, session TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );")?;
+        if !tx
+            .prepare("SELECT * FROM blobs")?
+            .column_names()
+            .contains(&"kind")
+        {
+            tx.execute_batch(
+                "
+                ALTER TABLE blobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'
+                    CHECK(kind IN ('image', 'video', 'audio'));
+                ALTER TABLE blobs ADD COLUMN duration REAL;
+            ",
+            )?;
+        }
         tx.commit()?;
         Ok(Self {
             connection: Mutex::new(db),
@@ -109,20 +132,26 @@ impl CatalogStore {
             .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))
     }
 
-    pub fn has_blob(&self, digest: &str) -> anyhow::Result<bool> {
-        Ok(self.db()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM media WHERE blob_id=?)",
-            [digest],
-            |r| r.get(0),
-        )?)
+    pub fn blob(&self, digest: &str) -> anyhow::Result<Option<Blob>> {
+        Ok(self
+            .db()?
+            .query_row(
+                "SELECT b.* FROM blobs b JOIN media ON media.blob_id=b.sha256 WHERE b.sha256=? LIMIT 1",
+                [digest],
+                blob_row,
+            )
+            .optional()?)
     }
 
-    pub fn has_source(&self, key: &str) -> anyhow::Result<bool> {
-        Ok(self.db()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM blobs JOIN media ON media.blob_id=blobs.sha256 WHERE storage_key=?)",
-            [key],
-            |r| r.get(0),
-        )?)
+    pub fn source(&self, key: &str) -> anyhow::Result<Option<Blob>> {
+        Ok(self
+            .db()?
+            .query_row(
+                "SELECT b.* FROM blobs b JOIN media ON media.blob_id=b.sha256 WHERE b.storage_key=? LIMIT 1",
+                [key],
+                blob_row,
+            )
+            .optional()?)
     }
 
     pub fn insert(&self, item: &Media) -> anyhow::Result<()> {
@@ -130,9 +159,18 @@ impl CatalogStore {
         let tx = db.transaction()?;
         let b = &item.blob;
         tx.execute(
-            "INSERT INTO blobs(sha256,storage_key,size,content_type,width,height)
-                    VALUES(?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",
-            params![b.sha256, b.key, b.size, b.content_type, b.width, b.height],
+            "INSERT INTO blobs(sha256,storage_key,size,content_type,width,height,kind,duration)
+                    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",
+            params![
+                b.sha256,
+                b.key,
+                b.size,
+                b.content_type,
+                b.width,
+                b.height,
+                b.kind.as_str(),
+                b.duration
+            ],
         )?;
         tx.execute(
             "INSERT INTO media(id,blob_id,display_name,visibility,management_token_hash,
