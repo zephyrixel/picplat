@@ -1,5 +1,5 @@
+import { LinkSimpleIcon } from '@phosphor-icons/react/LinkSimple'
 import { useTranslation } from 'react-i18next'
-import { Copy } from 'lucide-react'
 import type { ImageItem } from '../types'
 import { formatBytes, formatDate, imageLink } from '../utils'
 export function ImageCard({
@@ -20,14 +20,14 @@ export function ImageCard({
   const thumbnailUrl = item.thumbnail_url ?? originalUrl
   return (
     <article className={`tile ${selected ? 'selected' : ''}`}>
-      <div className="tile-check">
+      <label className="tile-check">
         <input
           type="checkbox"
           checked={selected}
           onChange={(event) => onSelect(event.target.checked)}
           aria-label={t('gallery.select', { name: item.key })}
         />
-      </div>
+      </label>
       <button className="tile-image" onClick={onOpen}>
         <img
           src={thumbnailUrl}
@@ -47,7 +47,7 @@ export function ImageCard({
         <div className="tile-meta">
           {formatBytes(item.size)} · {formatDate(item.uploaded_at)}
         </div>
-        {(item.album || item.folder || item.tags?.length) && (
+        {(item.album || item.folder || !!item.tags?.length) && (
           <div className="tile-labels">
             {item.album && <span>{item.album}</span>}
             {item.folder && <span>{item.folder}</span>}
@@ -57,7 +57,7 @@ export function ImageCard({
           </div>
         )}
         <button className="copy-mini" onClick={onCopy}>
-          <Copy size={14} />
+          <LinkSimpleIcon size={17} />
           {t('share.copy')}
         </button>
       </div>

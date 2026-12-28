@@ -1,6 +1,12 @@
+import { KeyIcon } from '@phosphor-icons/react/Key'
+import { PlusIcon } from '@phosphor-icons/react/Plus'
+import { ShieldCheckIcon } from '@phosphor-icons/react/ShieldCheck'
+import { SignInIcon } from '@phosphor-icons/react/SignIn'
+import { SignOutIcon } from '@phosphor-icons/react/SignOut'
+import { TrashIcon } from '@phosphor-icons/react/Trash'
+import { XIcon } from '@phosphor-icons/react/X'
 import { useTranslation } from 'react-i18next'
 import { notify } from './Toast'
-import { KeyRound, LogIn, LogOut, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { authMe, createToken, listTokens, login, logout, revokeToken, type AuthInfo, type TokenInfo } from '../api'
 import { formatBytes, formatDate } from '../utils'
@@ -83,14 +89,14 @@ export function AuthPanel({ onAuthChange }: Props) {
   if (!info.authenticated)
     return (
       <>
-        <button className="auth-button" onClick={() => setLoginOpen(true)}>
-          <LogIn size={15} />
+        <button className="auth-button" aria-expanded={loginOpen} onClick={() => setLoginOpen(true)}>
+          <SignInIcon size={18} />
           {t('auth.signIn')}
         </button>
         {loginOpen && (
           <div className="auth-popover">
             <button className="icon-btn auth-close" onClick={() => setLoginOpen(false)} aria-label={t('app.close')}>
-              <X size={16} />
+              <XIcon size={16} />
             </button>
             <form onSubmit={submitLogin}>
               <strong>{t('auth.login')}</strong>
@@ -112,7 +118,7 @@ export function AuthPanel({ onAuthChange }: Props) {
                 required
               />
               <button className="small-btn" type="submit">
-                <LogIn size={14} />
+                <SignInIcon size={16} />
                 {t('auth.signIn')}
               </button>
             </form>
@@ -122,25 +128,25 @@ export function AuthPanel({ onAuthChange }: Props) {
     )
   return (
     <div className="auth-area">
-      <button className="auth-button" onClick={() => setTokenOpen((value) => !value)}>
-        <KeyRound size={15} />
+      <button className="auth-button" aria-expanded={tokenOpen} onClick={() => setTokenOpen((value) => !value)}>
+        <KeyIcon size={18} />
         <span className="username">{info.username}</span>
         <span className="auth-quota">
           {info.used_files ?? 0}/{info.quota_files || '∞'}
         </span>
       </button>
       <button className="icon-btn" onClick={signOut} aria-label={t('auth.signOut')}>
-        <LogOut size={16} />
+        <SignOutIcon size={16} />
       </button>
       {tokenOpen && (
         <div className="auth-popover token-popover">
           <div className="token-heading">
             <strong>
-              <ShieldCheck size={15} />
+              <ShieldCheckIcon size={18} />
               {t('auth.tokens')}
             </strong>
             <button className="icon-btn" onClick={() => setTokenOpen(false)} aria-label={t('app.close')}>
-              <X size={16} />
+              <XIcon size={16} />
             </button>
           </div>
           {newToken && (
@@ -148,7 +154,7 @@ export function AuthPanel({ onAuthChange }: Props) {
               <small>{t('auth.once')}</small>
               <code>{newToken}</code>
               <button className="icon-btn" onClick={() => setNewToken('')} aria-label={t('auth.hide')}>
-                <X size={14} />
+                <XIcon size={16} />
               </button>
             </div>
           )}
@@ -160,7 +166,7 @@ export function AuthPanel({ onAuthChange }: Props) {
               placeholder={t('auth.name')}
             />
             <button className="small-btn" onClick={addToken} disabled={!tokenName.trim()}>
-              <Plus size={14} />
+              <PlusIcon size={16} />
               {t('auth.create')}
             </button>
           </div>
@@ -175,7 +181,7 @@ export function AuthPanel({ onAuthChange }: Props) {
                 onClick={() => removeToken(item.id)}
                 aria-label={t('auth.revoke', { name: item.name })}
               >
-                <Trash2 size={15} />
+                <TrashIcon size={18} />
               </button>
             </div>
           ))}

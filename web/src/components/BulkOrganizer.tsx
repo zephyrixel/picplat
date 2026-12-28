@@ -1,5 +1,7 @@
+import { FolderOpenIcon } from '@phosphor-icons/react/FolderOpen'
+import { StackIcon } from '@phosphor-icons/react/Stack'
+import { TagIcon } from '@phosphor-icons/react/Tag'
 import { useTranslation } from 'react-i18next'
-import { FolderInput, Move, Tags } from 'lucide-react'
 import { useState } from 'react'
 import type { Album } from '../types'
 
@@ -52,7 +54,7 @@ export function BulkOrganizer({ selected, albums, onApply }: Props) {
   return (
     <div className="organizer">
       <strong>
-        <Move size={15} />
+        <StackIcon size={15} />
         {t('library.organize', { count: selected.length })}
       </strong>
       <label>
@@ -73,7 +75,7 @@ export function BulkOrganizer({ selected, albums, onApply }: Props) {
           checked={applyFolder}
           onChange={(event) => setApplyFolder(event.target.checked)}
         />
-        <FolderInput size={14} />
+        <FolderOpenIcon size={14} />
         <input
           value={folder}
           onChange={(event) => setFolder(event.target.value)}
@@ -89,7 +91,7 @@ export function BulkOrganizer({ selected, albums, onApply }: Props) {
           checked={applyTags}
           onChange={(event) => setApplyTags(event.target.checked)}
         />
-        <Tags size={14} />
+        <TagIcon size={14} />
         <input
           value={tags}
           onChange={(event) => setTags(event.target.value)}

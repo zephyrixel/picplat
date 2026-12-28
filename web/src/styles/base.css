@@ -1,10 +1,181 @@
-:root { font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif; color: #e9edff; background: #080b16; font-synthesis: none; --bg:#080b16; --surface:#111629; --surface2:#171d35; --line:rgba(175,190,255,.13); --muted:#8e97b5; --text:#e9edff; --primary:#8d7aff; --primary2:#6f62ef; --green:#52d6a4; --danger:#ff6e85; }
-:root[data-theme='light'] { --bg:#f5f7ff; --surface:#fff; --surface2:#eef1ff; --line:rgba(42,52,103,.12); --muted:#69728f; --text:#1c2340; --primary:#6e5cf6; --primary2:#5846e7; box-shadow:none; }
-* { box-sizing:border-box }
-body { margin:0; background:var(--bg); color:var(--text); min-width:320px }
-button, input, select { font:inherit }
-button { cursor:pointer; color:inherit }
-.app-shell { min-height:100vh; background: radial-gradient(ellipse at 75% -10%, rgba(100,83,255,.15), transparent 42%), var(--bg); }
-.icon-btn { border:0; background:transparent; display:grid; place-items:center; border-radius:8px; width:34px; height:34px; color:var(--muted); transition:.2s }
-.icon-btn:hover { color:var(--text); background:var(--surface2) }
-.icon-btn.bordered { border:1px solid var(--line) }
+/* Use the Latin subsets for the English UI. CJK text uses local system fonts. */
+@font-face {
+  font-family: 'Inter Variable';
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Fraunces Variable';
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/fraunces/files/fraunces-latin-standard-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Fraunces Variable';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/fraunces/files/fraunces-latin-standard-italic.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: light;
+  --bg: #faf8ef;
+  --paper: #fffef8;
+  --sand: #f3e8d5;
+  --wash: #eaf0e2;
+  --bud: #d5e2ca;
+  --line: #d4dbca;
+  --rim: #92a78a;
+  --ink: #203e31;
+  --muted: #536555;
+  --sage: #3d684c;
+  --sage-hover: #2b513b;
+  --on-sage: #fffef6;
+  --clay: #a2492c;
+  --danger: #a43829;
+  --blush: #fae7dc;
+  --shade: 52 73 42;
+  --backdrop: rgb(10 26 18 / 76%);
+  --shadow-soft: 0 3px 6px rgb(var(--shade) / 3%), 0 14px 34px -12px rgb(var(--shade) / 14%);
+  --shadow-raised: 0 6px 18px rgb(var(--shade) / 8%), 0 20px 60px -8px rgb(var(--shade) / 20%);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #10251e;
+  --paper: #1c352a;
+  --sand: #403729;
+  --wash: #203e31;
+  --bud: #345641;
+  --line: #385748;
+  --rim: #73967b;
+  --ink: #f7f3df;
+  --muted: #bdd0bc;
+  --sage: #b1d697;
+  --sage-hover: #c9e9ad;
+  --on-sage: #153223;
+  --clay: #ffa785;
+  --danger: #ffb298;
+  --blush: #4a2d24;
+  --shade: 2 12 7;
+}
+body { min-width: 320px }
+h1, h2, h3 { font-family: var(--font-serif); font-weight: 550; line-height: 1.14; letter-spacing: -.035em }
+:lang(zh):is(h1, h2, h3) { letter-spacing: .025em; font-weight: 650 }
+svg { flex: none }
+button, select, input[type='checkbox'] { cursor: pointer }
+button, a, input, select { transition: color .18s, background-color .18s, border-color .18s, box-shadow .18s }
+button:disabled, input:disabled { cursor: not-allowed; opacity: .65 }
+input::placeholder { color: var(--muted); opacity: 1 }
+input[type='checkbox'] { width: 18px; height: 18px; flex: none; accent-color: var(--sage) }
+@media (forced-colors: none) {
+  input[type='checkbox'] {
+    appearance: none;
+    display: grid;
+    place-items: center;
+    border: 1.5px solid var(--sage);
+    border-radius: 7px 4px 7px 4px;
+    background: var(--paper);
+  }
+  input[type='checkbox']:checked { background: var(--sage) }
+  input[type='checkbox']:checked::after {
+    content: '';
+    width: 6px;
+    height: 10px;
+    margin-top: -2px;
+    border: solid var(--on-sage);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+}
+select { min-width: 0; text-overflow: ellipsis }
+option { background: var(--paper); color: var(--ink) }
+:focus-visible { outline: 3px solid var(--clay); outline-offset: 3px }
+::selection { color: var(--on-sage); background: var(--sage) }
+
+.icon-btn {
+  @apply inline-grid shrink-0 place-items-center rounded-full;
+  width: 38px;
+  height: 38px;
+  color: var(--sage);
+}
+.icon-btn.bordered, .top-actions > .icon-btn { background: var(--paper); border: 1px solid var(--line) }
+.icon-btn:hover { color: var(--ink); background: var(--bud); border-color: var(--rim) }
+
+.small-btn, .secondary-btn, .ghost-btn, .danger-btn, .auth-button, .share-btn, .copy-mini {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full;
+  min-height: 38px;
+  padding: 8px 15px;
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 550;
+  border: 1px solid transparent;
+}
+.small-btn { background: var(--sage); color: var(--on-sage); box-shadow: 0 4px 10px rgb(var(--shade) / 11%) }
+.small-btn:enabled:hover { background: var(--sage-hover) }
+.ghost-btn { color: var(--muted) }
+.secondary-btn, .auth-button, .share-btn { color: var(--sage); background: var(--paper); border-color: var(--line) }
+.share-btn, .copy-mini { background: var(--wash); color: var(--sage) }
+:is(.secondary-btn, .auth-button, .share-btn, .ghost-btn, .copy-mini):hover, button[aria-expanded='true'] {
+  color: var(--ink);
+  background: var(--bud);
+  border-color: var(--rim);
+}
+.danger-btn { background: var(--blush); color: var(--danger) }
+.danger-btn:hover { border-color: currentColor }
+
+.auth-popover input, .library-manager input, .organizer input:not([type]), .organizer select {
+  @apply min-w-0 rounded-field border border-line bg-paper px-3 text-ink;
+  height: 40px;
+  font-size: 13px;
+}
+.filter-select, .sort-picker, .language-picker, .search {
+  @apply relative inline-flex min-w-0 items-center rounded-full border border-line bg-paper text-sage;
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color .18s, border-color .18s;
+}
+:is(.filter-select, .sort-picker, .language-picker, .search):hover { border-color: var(--rim) }
+:is(.filter-select, .sort-picker, .language-picker, .search):has(:focus-visible) {
+  outline: 3px solid var(--clay);
+  outline-offset: 2px;
+}
+:is(.filter-select, .sort-picker, .language-picker, .search) :focus-visible { outline: none }
+:is(.filter-select, .sort-picker, .language-picker, .search) > svg { position: absolute; left: 13px; pointer-events: none }
+:is(.filter-select, .sort-picker, .language-picker) select {
+  appearance: none;
+  height: 36px;
+  width: 100%;
+  padding: 0 32px 0 38px;
+  color: var(--ink);
+}
+:is(.filter-select, .sort-picker, .language-picker)::after {
+  content: '';
+  position: absolute;
+  right: 15px;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  pointer-events: none;
+  border-radius: 1px;
+}
+
+.notice {
+  @apply mb-4 flex items-center gap-3 rounded-field px-5 py-4 text-clay;
+  font-size: 14px;
+  background: var(--sand);
+}
+.notice div { flex: 1 }
+.notice p { margin-top: 3px; color: var(--ink); font-size: 13px }
+.notice .icon-btn { color: inherit }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important }
+}

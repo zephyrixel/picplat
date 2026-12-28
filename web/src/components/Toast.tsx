@@ -1,3 +1,6 @@
+import { CheckCircleIcon } from '@phosphor-icons/react/CheckCircle'
+import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle'
+import { XIcon } from '@phosphor-icons/react/X'
 import type { ParseKeys } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { toast, Toaster } from 'sonner'
@@ -23,7 +26,11 @@ export function ToastHost({ dark }: { dark: boolean }) {
     <Toaster
       position="bottom-center"
       theme={dark ? 'dark' : 'light'}
-      richColors
+      icons={{
+        success: <CheckCircleIcon size={20} weight="fill" />,
+        error: <WarningCircleIcon size={20} weight="fill" />,
+        close: <XIcon size={14} weight="bold" />,
+      }}
       closeButton
       containerAriaLabel={t('app.notifications')}
       toastOptions={{ closeButtonAriaLabel: t('app.close') }}

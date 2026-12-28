@@ -1,7 +1,14 @@
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise'
+import { ArrowsDownUpIcon } from '@phosphor-icons/react/ArrowsDownUp'
+import { ImagesSquareIcon } from '@phosphor-icons/react/ImagesSquare'
+import { MagnifyingGlassIcon } from '@phosphor-icons/react/MagnifyingGlass'
+import { SpinnerGapIcon } from '@phosphor-icons/react/SpinnerGap'
+import { TrashIcon } from '@phosphor-icons/react/Trash'
+import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle'
 import { useTranslation } from 'react-i18next'
 import type { ErrorCode } from '../lib/apiError'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { AlertCircle, Images, Loader2, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { gsap } from 'gsap'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ImageItem, LibraryCatalog, SortMode } from '../types'
 import { shareLink } from '../utils'
@@ -65,7 +72,9 @@ function VirtualGallery({
     setWidth(element.clientWidth)
     return () => observer.disconnect()
   }, [])
-  const columns = Math.max(1, Math.floor((width + 14) / 224))
+  const minCardWidth = 230
+  const gap = 14
+  const columns = Math.max(1, Math.floor((width + gap) / (minCardWidth + gap)))
   const rows = Math.ceil(items.length / columns)
   const rowVirtualizer = useVirtualizer({
     count: rows,
@@ -74,6 +83,33 @@ function VirtualGallery({
     overscan: 4,
   })
   const virtualRows = rowVirtualizer.getVirtualItems()
+
+  // Animate the first row once. Scrolling and measuring virtual rows must stay independent of GSAP.
+  const ready = width > 0 && virtualRows.length > 0
+  useEffect(() => {
+    if (!ready || !parentRef.current) return
+    const motion = gsap.matchMedia()
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return
+      observer.disconnect()
+      motion.add('(prefers-reduced-motion: no-preference)', () => {
+        gsap.from('.gallery-virtual-row:first-child .tile', {
+          y: 8,
+          scale: 0.985,
+          duration: 0.4,
+          stagger: 0.04,
+          ease: 'power2.out',
+          clearProps: 'transform',
+        })
+      }, parentRef)
+    })
+    observer.observe(parentRef.current)
+    return () => {
+      observer.disconnect()
+      motion.revert()
+    }
+  }, [ready])
+
   useEffect(() => {
     const last = virtualRows[virtualRows.length - 1]
     if (last && last.index >= rows - 2 && hasMore && !loadingMore) onLoadMore()
@@ -92,6 +128,7 @@ function VirtualGallery({
               className="gallery-virtual-row"
               style={{
                 transform: `translateY(${row.start}px)`,
+                gap,
                 gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
               }}
             >
@@ -116,7 +153,7 @@ function VirtualGallery({
       </div>
       {loadingMore && (
         <div className="virtual-loading">
-          <Loader2 className="spin" size={15} />
+          <SpinnerGapIcon className="spin" size={15} />
           {t('gallery.more')}
         </div>
       )}
@@ -170,7 +207,7 @@ export function Gallery(props: Props) {
         </div>
         <div className="library-tools">
           <label className="search">
-            <Search size={16} />
+            <MagnifyingGlassIcon size={19} />
             <input
               value={query}
               onChange={(event) => onQuery(event.target.value)}
@@ -178,17 +215,20 @@ export function Gallery(props: Props) {
               aria-label={t('gallery.search')}
             />
           </label>
-          <select
-            value={sort}
-            onChange={(event) => onSort(event.target.value as SortMode)}
-            aria-label={t('gallery.sort')}
-          >
-            <option value="newest">{t('gallery.newest')}</option>
-            <option value="oldest">{t('gallery.oldest')}</option>
-            <option value="largest">{t('gallery.largest')}</option>
-          </select>
+          <label className="sort-picker">
+            <ArrowsDownUpIcon size={18} />
+            <select
+              value={sort}
+              onChange={(event) => onSort(event.target.value as SortMode)}
+              aria-label={t('gallery.sort')}
+            >
+              <option value="newest">{t('gallery.newest')}</option>
+              <option value="oldest">{t('gallery.oldest')}</option>
+              <option value="largest">{t('gallery.largest')}</option>
+            </select>
+          </label>
           <button className="icon-btn bordered" onClick={onRefresh} aria-label={t('gallery.refresh')}>
-            <RefreshCw size={17} />
+            <ArrowClockwiseIcon size={20} />
           </button>
         </div>
       </div>
@@ -210,7 +250,7 @@ export function Gallery(props: Props) {
           <div className="bulkbar">
             <span>{t('gallery.selected', { count: selected.size })}</span>
             <button className="danger-btn" onClick={onDeleteSelected}>
-              <Trash2 size={15} />
+              <TrashIcon size={15} />
               {t('gallery.deleteSelected')}
             </button>
           </div>
@@ -219,25 +259,25 @@ export function Gallery(props: Props) {
       )}
       {error && (
         <div className="notice" role="alert">
-          <AlertCircle size={18} />
+          <WarningCircleIcon size={18} />
           <div>
             <strong>{t('gallery.unavailable')}</strong>
             <p>{t(`errors.${error}`)}</p>
           </div>
           <button className="icon-btn" onClick={onRefresh} aria-label={t('gallery.reload')}>
-            <RefreshCw size={16} />
+            <ArrowClockwiseIcon size={19} />
           </button>
         </div>
       )}
       {loading ? (
         <div className="empty">
-          <Loader2 className="spin" size={30} />
+          <SpinnerGapIcon className="spin" size={30} />
           <p>{t('gallery.loading')}</p>
         </div>
       ) : !items.length && !error ? (
         <div className="empty">
           <div className="empty-icon">
-            <Images size={28} />
+            <ImagesSquareIcon size={34} weight="duotone" />
           </div>
           <h3>{hasFilter ? t('gallery.noResults') : t('gallery.empty')}</h3>
           <p>{hasFilter ? t('gallery.tryAgain') : t('gallery.first')}</p>

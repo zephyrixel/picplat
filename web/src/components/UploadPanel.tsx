@@ -1,5 +1,5 @@
+import { PlayIcon } from '@phosphor-icons/react/Play'
 import { useTranslation } from 'react-i18next'
-import { Play } from 'lucide-react'
 import { useUpload } from '../hooks/useUpload'
 import type { ImageItem } from '../types'
 import { UploadDropzone } from './UploadDropzone'
@@ -19,7 +19,7 @@ export function UploadPanel({ online, onUploaded }: Props) {
             </strong>
             <div>
               <button className="small-btn" disabled={!online} onClick={upload.uploadQueued}>
-                <Play size={14} />
+                <PlayIcon size={15} weight="fill" />
                 {t('upload.start')}
               </button>
               <button className="ghost-btn" onClick={upload.clear}>

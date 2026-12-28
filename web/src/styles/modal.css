@@ -1,18 +1,22 @@
-.modal-backdrop { z-index:10; position:fixed; inset:0; display:grid; place-items:center; padding:20px; background:#03050dcc; backdrop-filter:blur(8px) }
-.modal { width:min(650px,100%); max-height:90vh; overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:15px; box-shadow:0 30px 80px #0007 }
-.modal-head { padding:14px 17px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line) }
-.modal-head strong { display:block; font-size:12px }
-.modal-head small { display:block; margin-top:4px; color:var(--muted); font-size:10px }
-.preview-stage { background:#090c17; display:flex; justify-content:center; max-height:50vh; overflow:auto }
-.preview-stage img { max-width:100%; max-height:50vh; object-fit:contain }
-.share-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; padding:14px 15px 5px }
-.share-btn { display:flex; align-items:center; justify-content:center; gap:6px; padding:9px 4px; border:1px solid var(--line); color:var(--muted); background:var(--surface2); border-radius:7px; font-size:10px }
-.share-btn:hover { color:var(--text); border-color:var(--primary) }
-.share-copy { opacity:.45; margin-left:auto }
-.modal-actions { display:flex; justify-content:space-between; padding:10px 15px 15px }
-.secondary-btn { color:var(--text); text-decoration:none }
-.toast { position:fixed; z-index:20; bottom:22px; left:50%; transform:translateX(-50%); background:#1e2948; color:#fff; border:1px solid #8d7aff66; box-shadow:0 8px 35px #0005; padding:11px 15px; border-radius:9px; display:flex; gap:8px; align-items:center; font-size:12px; animation:rise .25s ease }
-.toast-error { border-color:#ff6e8566 }
-.toast svg { color:var(--green) }
-.toast-error svg { color:var(--danger) }
-@keyframes rise { from { opacity:0; transform:translate(-50%,10px) } to { opacity:1; transform:translate(-50%,0) } }
+body:has(.modal-backdrop) { overflow: hidden }
+.modal-backdrop {
+  @apply fixed inset-0 z-40 grid place-items-center p-5;
+  background: var(--backdrop);
+  backdrop-filter: blur(7px);
+}
+.modal {
+  @apply rounded-petal border border-line bg-paper;
+  width: min(800px, 100%);
+  min-width: 0;
+  max-height: 90dvh;
+  overflow: auto;
+  box-shadow: var(--shadow-raised);
+}
+.modal-head, .modal-actions { @apply flex items-center justify-between gap-3 px-5 py-4 }
+.modal-head strong { display: block; font-size: 15px; overflow-wrap: anywhere }
+.modal-head small { display: block; color: var(--muted); margin-top: 4px; font-size: 12px }
+.preview-stage { @apply flex justify-center overflow-hidden bg-wash }
+.preview-stage img { max-width: 100%; max-height: 55dvh; object-fit: contain }
+.share-grid { @apply grid gap-2 px-5 pt-5; grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)) }
+.share-btn { min-width: 0; font-size: 12px; padding-inline: 6px }
+.modal-actions { flex-wrap: wrap }

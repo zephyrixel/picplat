@@ -1,4 +1,5 @@
 import './i18n'
+import { IconContext } from '@phosphor-icons/react/dist/lib/context'
 import type { ParseKeys } from 'i18next'
 import { useOnline } from './hooks/useOnline'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -83,7 +84,12 @@ function App() {
   }
   return (
     <>
-      <Layout dark={dark} onToggleTheme={toggleTheme} account={online && <AuthPanel onAuthChange={setAuthenticated} />}>
+      <Layout
+        dark={dark}
+        onToggleTheme={toggleTheme}
+        inert={online && !!preview}
+        account={online && <AuthPanel onAuthChange={setAuthenticated} />}
+      >
         <Hero />
         {!online && <OfflineNotice />}
         <UploadPanel
@@ -160,4 +166,8 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(
+  <IconContext.Provider value={{ 'aria-hidden': true }}>
+    <App />
+  </IconContext.Provider>,
+)

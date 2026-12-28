@@ -1,7 +1,9 @@
+import { DownloadSimpleIcon } from '@phosphor-icons/react/DownloadSimple'
+import { TrashIcon } from '@phosphor-icons/react/Trash'
+import { XIcon } from '@phosphor-icons/react/X'
 import type { ParseKeys } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { Download, Trash2, X } from 'lucide-react'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ImageItem } from '../types'
 import { formatBytes, formatDate, imageLink } from '../utils'
 import { CopyMenu } from './CopyMenu'
@@ -19,6 +21,16 @@ export function Lightbox({
 }) {
   const { t } = useTranslation()
   const url = item.preview_url ?? imageLink(item.url, item.key)
+  const closeRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    const previous = document.activeElement
+    closeRef.current?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true })
+    }
+  }, [])
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
@@ -44,8 +56,8 @@ export function Lightbox({
             </small>
             {item.expires_at && <small>{t('share.expires', { date: formatDate(item.expires_at * 1000) })}</small>}
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label={t('app.close')}>
-            <X size={19} />
+          <button ref={closeRef} className="icon-btn" onClick={onClose} aria-label={t('app.close')}>
+            <XIcon size={19} />
           </button>
         </div>
         <div className="preview-stage">
@@ -60,11 +72,11 @@ export function Lightbox({
             target="_blank"
             rel={item.preview_url ? 'noopener' : 'noreferrer'}
           >
-            <Download size={16} />
+            <DownloadSimpleIcon size={16} />
             {t('share.download')}
           </a>
           <button className="danger-btn" onClick={onDelete}>
-            <Trash2 size={16} />
+            <TrashIcon size={16} />
             {t('share.delete')}
           </button>
         </div>

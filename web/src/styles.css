@@ -1,6 +1,50 @@
-@import './styles/base.css';
-@import './styles/layout.css';
-@import './styles/upload.css';
-@import './styles/gallery.css';
-@import './styles/modal.css';
-@import './styles/responsive.css';
+@import 'tailwindcss' source(none);
+@import './styles/base.css' layer(base);
+@import './styles/layout.css' layer(components);
+@import './styles/upload.css' layer(components);
+@import './styles/gallery.css' layer(components);
+@import './styles/modal.css' layer(components);
+@import './styles/responsive.css' layer(components);
+
+@source './components';
+@source './main.tsx';
+
+@theme {
+  --font-sans: 'Inter Variable', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --font-serif: 'Fraunces Variable', 'Noto Serif SC', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'SimSun', serif;
+  --radius-petal: 26px 14px 30px 16px;
+  --radius-field: 16px 10px 17px 11px;
+  --radius-leaf: 50% 38% 54% 34% / 52% 36% 60% 41%;
+}
+
+@theme inline {
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-sage: var(--sage);
+  --color-clay: var(--clay);
+  --color-paper: var(--paper);
+  --color-wash: var(--wash);
+  --color-line: var(--line);
+}
+
+/* Sonner injects its own unlayered stylesheet. Keep its motion and layout, theme its surfaces. */
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] {
+  --normal-bg: var(--paper);
+  --normal-border: var(--line);
+  --normal-text: var(--ink);
+  --normal-bg-hover: var(--wash);
+  --normal-border-hover: var(--rim);
+  --gray2: var(--wash);
+  --gray5: var(--rim);
+  border-radius: var(--radius-field);
+  box-shadow: var(--shadow-raised);
+  font-family: var(--font-sans);
+  overflow-wrap: anywhere;
+}
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-button] { width: 26px; height: 26px }
+[data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-button]:focus-visible {
+  outline: 3px solid var(--clay);
+  outline-offset: 1px;
+}
+[data-sonner-toast][data-type='success'] [data-icon] { color: var(--sage) }
+[data-sonner-toast][data-type='error'] [data-icon] { color: var(--danger) }

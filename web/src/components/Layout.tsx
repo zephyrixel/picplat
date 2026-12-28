@@ -1,13 +1,21 @@
-import { Languages, Moon, MoreHorizontal, Settings2, Sun, WifiOff, Zap } from 'lucide-react'
+import { GithubLogoIcon } from '@phosphor-icons/react/GithubLogo'
+import { LeafIcon } from '@phosphor-icons/react/Leaf'
+import { MoonStarsIcon } from '@phosphor-icons/react/MoonStars'
+import { PlantIcon } from '@phosphor-icons/react/Plant'
+import { SlidersHorizontalIcon } from '@phosphor-icons/react/SlidersHorizontal'
+import { SunIcon } from '@phosphor-icons/react/Sun'
+import { TranslateIcon } from '@phosphor-icons/react/Translate'
+import { WifiSlashIcon } from '@phosphor-icons/react/WifiSlash'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { changeLanguage } from '../i18n'
+import { Landscape } from './Landscape'
 
 function LanguagePicker() {
   const { t, i18n } = useTranslation()
   return (
     <label className="language-picker">
-      <Languages size={15} />
+      <TranslateIcon size={18} />
       <select
         value={i18n.language}
         onChange={(event) => changeLanguage(event.target.value)}
@@ -29,39 +37,44 @@ export function Layout({
   dark,
   onToggleTheme,
   account,
+  inert,
 }: {
   children: ReactNode
   dark: boolean
   onToggleTheme: () => void
   account?: ReactNode
+  inert: boolean
 }) {
   const { t } = useTranslation()
   return (
-    <div className="app-shell">
-      <header className="topbar">
+    <div inert={inert} className="app-shell flex min-h-dvh flex-col">
+      <header className="topbar frame">
         <div className="brand">
-          <div className="brand-mark">
-            <Zap size={18} fill="currentColor" />
+          <div className="brand-mark grid place-items-center">
+            <PlantIcon size={24} weight="fill" />
           </div>
-          <span>{t('app.brand')}</span>
+          <span className="font-serif">{t('app.brand')}</span>
           <em>{t('app.badge')}</em>
         </div>
         <div className="top-actions">
           <LanguagePicker />
           {account}
-          <button className="icon-btn" aria-label={t('app.theme')} onClick={onToggleTheme}>
-            {dark ? <Sun size={18} /> : <Moon size={18} />}
+          <button className="icon-btn" aria-label={t('app.theme')} aria-pressed={dark} onClick={onToggleTheme}>
+            {dark ? <SunIcon size={21} weight="duotone" /> : <MoonStarsIcon size={21} weight="duotone" />}
           </button>
           <a className="icon-btn" href="https://github.com" target="_blank" rel="noreferrer" aria-label={t('app.home')}>
-            <MoreHorizontal size={19} />
+            <GithubLogoIcon size={21} weight="fill" />
           </a>
         </div>
       </header>
-      <main className="content">{children}</main>
-      <footer>
-        <span>{t('app.footer')}</span>
-        <span>
-          <Settings2 size={14} />
+      <main className="frame grow">{children}</main>
+      <footer className="frame">
+        <span className="flex items-center gap-2">
+          <PlantIcon size={18} weight="fill" />
+          {t('app.footer')}
+        </span>
+        <span className="flex items-center gap-2">
+          <SlidersHorizontalIcon size={16} />
           {t('app.config')}
         </span>
       </footer>
@@ -73,7 +86,7 @@ export function OfflineNotice() {
   const { t } = useTranslation()
   return (
     <div className="notice" role="status">
-      <WifiOff size={19} />
+      <WifiSlashIcon size={22} />
       <div>
         <strong>{t('app.offline')}</strong>
         <p>{t('app.offlineHint')}</p>
@@ -87,19 +100,18 @@ export function Hero() {
   return (
     <section className="hero">
       <div>
-        <p className="eyebrow">{t('app.eyebrow')}</p>
+        <p className="eyebrow flex items-center gap-2 text-sage">
+          <LeafIcon size={17} weight="fill" />
+          {t('app.eyebrow')}
+        </p>
         <h1>
           {t('app.headline')}
           <br />
-          <span>{t('app.accent')}</span>
+          <span className="text-clay">{t('app.accent')}</span>
         </h1>
-        <p className="subtitle">{t('app.subtitle')}</p>
+        <p className="subtitle text-muted">{t('app.subtitle')}</p>
       </div>
-      <div className="hero-art">
-        <div className="orb orb-a" />
-        <div className="orb orb-b" />
-        <Zap size={52} />
-      </div>
+      <Landscape />
     </section>
   )
 }

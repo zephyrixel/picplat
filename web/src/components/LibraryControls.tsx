@@ -1,5 +1,10 @@
+import { FolderIcon } from '@phosphor-icons/react/Folder'
+import { ImagesIcon } from '@phosphor-icons/react/Images'
+import { PlusIcon } from '@phosphor-icons/react/Plus'
+import { SlidersHorizontalIcon } from '@phosphor-icons/react/SlidersHorizontal'
+import { TagIcon } from '@phosphor-icons/react/Tag'
+import { TrashIcon } from '@phosphor-icons/react/Trash'
 import { useTranslation } from 'react-i18next'
-import { Folder, Library, Plus, Tag as TagIcon, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { LibraryCatalog } from '../types'
 
@@ -49,7 +54,7 @@ export function LibraryControls({
   return (
     <div className="library-filter-row">
       <label className="filter-select">
-        <Library size={14} />
+        <ImagesIcon size={17} />
         <select
           value={album ?? ''}
           onChange={(event) => onAlbum(event.target.value ? Number(event.target.value) : undefined)}
@@ -64,7 +69,7 @@ export function LibraryControls({
         </select>
       </label>
       <label className="filter-select">
-        <TagIcon size={14} />
+        <TagIcon size={17} />
         <select
           value={tag ?? ''}
           onChange={(event) => onTag(event.target.value || undefined)}
@@ -79,7 +84,7 @@ export function LibraryControls({
         </select>
       </label>
       <label className="filter-select">
-        <Folder size={14} />
+        <FolderIcon size={17} />
         <select
           value={folder ?? ''}
           onChange={(event) => onFolder(event.target.value || undefined)}
@@ -93,7 +98,12 @@ export function LibraryControls({
           ))}
         </select>
       </label>
-      <button className="secondary-btn library-manage-toggle" onClick={() => setOpen((value) => !value)}>
+      <button
+        className="secondary-btn library-manage-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <SlidersHorizontalIcon size={18} />
         {open ? t('library.collapse') : t('library.manage')}
       </button>
       {open && (
@@ -106,7 +116,7 @@ export function LibraryControls({
               aria-label={t('library.albumName')}
             />
             <button className="small-btn" type="submit">
-              <Plus size={14} />
+              <PlusIcon size={17} />
               {t('library.createAlbum')}
             </button>
           </form>
@@ -121,7 +131,7 @@ export function LibraryControls({
                   onClick={() => void onDeleteAlbum(item.id)}
                   aria-label={t('library.deleteAlbum', { name: item.name })}
                 >
-                  <Trash2 size={14} />
+                  <TrashIcon size={17} />
                 </button>
               </div>
             ))}
@@ -134,7 +144,7 @@ export function LibraryControls({
               aria-label={t('library.tagName')}
             />
             <button className="small-btn" type="submit">
-              <Plus size={14} />
+              <PlusIcon size={17} />
               {t('library.createTag')}
             </button>
           </form>
@@ -149,7 +159,7 @@ export function LibraryControls({
                   onClick={() => void onDeleteTag(item.id)}
                   aria-label={t('library.deleteTag', { name: item.name })}
                 >
-                  <Trash2 size={14} />
+                  <TrashIcon size={17} />
                 </button>
               </div>
             ))}

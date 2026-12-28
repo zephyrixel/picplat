@@ -1,5 +1,9 @@
+import { BracketsSquareIcon } from '@phosphor-icons/react/BracketsSquare'
+import { CodeIcon } from '@phosphor-icons/react/Code'
+import { FileImageIcon } from '@phosphor-icons/react/FileImage'
+import { LinkSimpleIcon } from '@phosphor-icons/react/LinkSimple'
+import { MarkdownLogoIcon } from '@phosphor-icons/react/MarkdownLogo'
 import type { ParseKeys } from 'i18next'
-import { Clipboard, Copy, FileImage } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ImageItem } from '../types'
 import { shareLink } from '../utils'
@@ -8,19 +12,18 @@ export function CopyMenu({ item, onCopy }: { item: ImageItem; onCopy: (text: str
   const { t } = useTranslation()
   const url = shareLink(item)
   const formats = [
-    { label: 'share.direct', icon: Copy, text: url },
-    { label: 'share.variant', icon: FileImage, text: shareLink(item, true) },
-    { label: 'share.markdown', icon: Clipboard, text: `![${item.key}](${url})` },
-    { label: 'share.html', icon: FileImage, text: `<img src="${url}" alt="${item.key}" />` },
-    { label: 'share.bbcode', icon: Clipboard, text: `[img]${url}[/img]` },
+    { label: 'share.direct', icon: LinkSimpleIcon, text: url },
+    { label: 'share.variant', icon: FileImageIcon, text: shareLink(item, true) },
+    { label: 'share.markdown', icon: MarkdownLogoIcon, text: `![${item.key}](${url})` },
+    { label: 'share.html', icon: CodeIcon, text: `<img src="${url}" alt="${item.key}" />` },
+    { label: 'share.bbcode', icon: BracketsSquareIcon, text: `[img]${url}[/img]` },
   ] as const
   return (
     <div className="share-grid">
       {formats.map(({ label, icon: Icon, text }) => (
         <button key={label} className="share-btn" onClick={() => onCopy(text, label)}>
-          <Icon size={15} />
+          <Icon size={18} />
           <span>{t(label)}</span>
-          <Copy size={12} className="share-copy" />
         </button>
       ))}
     </div>

@@ -1,5 +1,8 @@
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise'
+import { CheckCircleIcon } from '@phosphor-icons/react/CheckCircle'
+import { FileImageIcon } from '@phosphor-icons/react/FileImage'
+import { XIcon } from '@phosphor-icons/react/X'
 import { useTranslation } from 'react-i18next'
-import { CheckCircle2, FileImage, Loader2, RefreshCw, X } from 'lucide-react'
 import type { UploadItem } from '../types'
 import { formatBytes } from '../utils'
 export function UploadQueueItem({
@@ -19,7 +22,7 @@ export function UploadQueueItem({
   const isFailed = item.status === 'error' || item.status === 'cancelled'
   return (
     <div className="queue-row">
-      <FileImage size={19} className="file-icon" />
+      <FileImageIcon size={22} weight="duotone" className="file-icon" />
       <div className="file-main">
         <div className="file-name">{item.file.name}</div>
         <div className="file-meta">
@@ -44,18 +47,18 @@ export function UploadQueueItem({
         )}
       </div>
       {item.status === 'done' ? (
-        <CheckCircle2 className="success" size={19} />
+        <CheckCircleIcon className="success" size={22} weight="duotone" />
       ) : item.status === 'uploading' ? (
         <button className="icon-btn" onClick={onCancel} aria-label={t('upload.cancel')}>
-          <X size={17} />
+          <XIcon size={17} />
         </button>
       ) : isFailed ? (
         <button className="icon-btn" disabled={!online} onClick={onRetry} aria-label={t('upload.retry')}>
-          <RefreshCw size={17} />
+          <ArrowClockwiseIcon size={17} />
         </button>
       ) : (
         <button className="icon-btn" onClick={onRemove} aria-label={t('upload.remove')}>
-          <X size={17} />
+          <XIcon size={17} />
         </button>
       )}
     </div>
