@@ -1,9 +1,9 @@
 import type { APIRequestContext, Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
-import type { ImageItem, UploadReceipt } from '../web/src/types'
+import type { MediaItem, UploadReceipt } from '../web/src/types'
 import { expect, image } from './fixtures'
 
-export async function uploadImage(page: Page): Promise<ImageItem> {
+export async function uploadImage(page: Page): Promise<MediaItem> {
   await page.locator('input[type=file]').setInputFiles(image)
   await page.getByLabel('Show in public gallery').check()
   const uploaded = page.waitForResponse('**/api/upload')

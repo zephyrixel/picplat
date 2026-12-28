@@ -2,11 +2,11 @@ import { CaretDownIcon } from '@phosphor-icons/react/CaretDown'
 import { CopyIcon } from '@phosphor-icons/react/Copy'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { ImageItem } from '../types'
+import type { MediaItem } from '../types'
 import { shareLink } from '../utils'
 import { CopyMenu, copyLink } from './CopyMenu'
 
-export function ShareLinks({ item }: { item: ImageItem }) {
+export function ShareLinks({ item }: { item: MediaItem }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const id = useId()

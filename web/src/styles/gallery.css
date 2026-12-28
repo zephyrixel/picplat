@@ -4,8 +4,8 @@
 .section-title :is(h1, h2) { font-size: 36px }
 .section-title span { @apply rounded-full bg-wash px-3 py-1 text-sage; font-size: 12px; font-weight: 600 }
 .section-head p { margin-top: 6px; font-size: 13px; color: var(--muted) }
-.library-tools { @apply flex items-center gap-2.5 }
-.search input { width: 270px; height: 40px; padding: 0 14px 0 40px; font-weight: 400 }
+.library-tools { @apply flex shrink-0 items-center gap-2.5 }
+.search input { width: min(20vw, 270px); height: 40px; padding: 0 14px 0 40px; font-weight: 400 }
 .sort-picker select { height: 40px }
 .library-tools .icon-btn { width: 42px; height: 42px }
 
@@ -31,6 +31,23 @@
 .tile:has(.tile-image:focus-visible) { outline: 3px solid var(--clay); outline-offset: 2px }
 .tile-image:focus-visible { outline: none }
 .tile-image img { width: 100%; height: 100%; object-fit: cover }
+.media-cover {
+  @apply relative grid place-items-center text-sage;
+  background: linear-gradient(135deg, var(--wash), var(--bud));
+}
+.media-cover:enabled { cursor: pointer }
+.media-cover :is(img, video) { @apply pointer-events-none absolute inset-0 size-full object-cover }
+.music-icon { width: 32%; max-width: 64px; height: auto }
+.play-icon, .media-duration { background: rgb(10 26 18 / 76%); color: #fffef6 }
+.play-icon { @apply relative grid size-11 place-items-center rounded-full; padding-left: 2px }
+.media-duration {
+  @apply absolute right-2.5 bottom-2.5 rounded-full px-2 py-0.5 tabular-nums;
+  font-size: 12px;
+  font-weight: 550;
+}
+.receipt-image .play-icon { width: 35px; height: 35px }
+.receipt-image .media-duration { right: 5px; bottom: 5px; font-size: 11px }
+.receipt-image:disabled { cursor: not-allowed }
 .tile-info { @apply flex grow flex-col items-start p-3.5 }
 .tile-name { @apply w-full truncate; font-size: 14px; font-weight: 600 }
 .tile-meta { color: var(--muted); font-size: 12px; margin-block: 4px 12px; text-wrap: balance }

@@ -33,7 +33,13 @@
 .queue-head strong { color: var(--ink); font-size: 15px; font-weight: 600 }
 .queue-head strong span { color: var(--sage); margin-left: 4px }
 .queue-row { @apply flex items-center gap-3 border-t border-line py-3 }
-.file-icon, .success { color: var(--sage) }
+.queue-preview {
+  @apply relative grid shrink-0 place-items-center self-start rounded-field bg-wash text-sage;
+  width: 56px;
+  height: 42px;
+}
+.queue-preview img { @apply size-full rounded-field object-cover }
+.queue-preview .success { @apply absolute -right-1 -bottom-1 rounded-full bg-paper }
 .file-main { @apply min-w-0 flex-1 }
 .file-name { @apply truncate; font-size: 14px; font-weight: 550 }
 .file-meta { color: var(--muted); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere }

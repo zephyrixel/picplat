@@ -14,7 +14,7 @@ import { useOnline } from './hooks/useOnline'
 import { useReceipts } from './hooks/useReceipts'
 import { useTheme } from './hooks/useTheme'
 import { useView } from './hooks/useView'
-import type { ImageItem } from './types'
+import type { MediaItem } from './types'
 import './styles.css'
 
 function App() {
@@ -25,7 +25,7 @@ function App() {
   const receipts = useReceipts()
   const showGallery = online && view !== 'uploads'
   const { add, ...gallery } = useGallery(showGallery)
-  const [preview, setPreview] = useState<ImageItem | null>(null)
+  const [preview, setPreview] = useState<MediaItem | null>(null)
   useEffect(() => {
     window.scrollTo(0, 0)
     setPreview(null)

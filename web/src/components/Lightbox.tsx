@@ -1,15 +1,60 @@
 import { DownloadSimpleIcon } from '@phosphor-icons/react/DownloadSimple'
+import { MusicNotesIcon } from '@phosphor-icons/react/MusicNotes'
+import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle'
 import { XIcon } from '@phosphor-icons/react/X'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useRef } from 'react'
-import type { ImageItem } from '../types'
-import { formatBytes, formatDate, imageLink } from '../utils'
+import { useEffect, useRef, useState } from 'react'
+import type { MediaItem } from '../types'
+import { formatBytes, formatDate, formatDuration, previewLink } from '../utils'
 import { ReportForm } from './ReportForm'
 import { CopyMenu } from './CopyMenu'
 
-export function Lightbox({ item, canReport, onClose }: { item: ImageItem; canReport: boolean; onClose: () => void }) {
+function stopOnUnmount(player: HTMLMediaElement | null) {
+  if (!player) return
+  return () => {
+    player.pause()
+    player.removeAttribute('src')
+    player.load()
+  }
+}
+
+function MediaPreview({ item }: { item: MediaItem }) {
   const { t } = useTranslation()
-  const url = item.preview_url ?? imageLink(item.url, item.id)
+  const [failed, setFailed] = useState(false)
+  const source = { src: previewLink(item), onError: () => setFailed(true) }
+  if (failed) {
+    return (
+      <p role="status" className="preview-message">
+        <WarningCircleIcon size={32} weight="duotone" />
+        {t(item.kind === 'image' ? 'media.noPreview' : 'media.cannotPlay')}
+      </p>
+    )
+  }
+  if (item.kind === 'image') return <img {...source} alt={item.display_name} decoding="async" />
+  const player = { ...source, ref: stopOnUnmount, controls: true, preload: 'metadata', 'aria-label': item.display_name }
+  if (item.kind === 'video') {
+    return (
+      <video
+        {...player}
+        playsInline
+        poster={item.thumbnail_url}
+        onLoadedMetadata={({ currentTarget }) => {
+          // Some browsers can decode only the audio track of a video.
+          if (!currentTarget.videoWidth) setFailed(true)
+        }}
+      />
+    )
+  }
+  return (
+    <div className="audio-preview">
+      <MusicNotesIcon size={56} weight="duotone" />
+      <audio {...player} />
+    </div>
+  )
+}
+
+export function Lightbox({ item, canReport, onClose }: { item: MediaItem; canReport: boolean; onClose: () => void }) {
+  const { t } = useTranslation()
   const closeRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -41,7 +86,8 @@ export function Lightbox({ item, canReport, onClose }: { item: ImageItem; canRep
           <div>
             <strong>{item.display_name}</strong>
             <small>
-              {formatBytes(item.size)} · {formatDate(item.created_at)}
+              {formatBytes(item.size)} · {item.duration != null && <>{formatDuration(item.duration)} · </>}
+              {formatDate(item.created_at)}
             </small>
             {item.expires_at && <small>{t('share.expires', { date: formatDate(item.expires_at * 1000) })}</small>}
           </div>
@@ -50,7 +96,7 @@ export function Lightbox({ item, canReport, onClose }: { item: ImageItem; canRep
           </button>
         </div>
         <div className="preview-stage">
-          <img src={url} alt={item.display_name} decoding="async" />
+          <MediaPreview key={item.id} item={item} />
         </div>
         <CopyMenu item={item} />
         <div className="modal-actions">

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { uploadFile } from '../api'
 import { notify } from '../components/Toast'
 import { errorCode } from '../lib/apiError'
+import { fileKind } from '../lib/mediaFormats'
 import {
   clearFailedUploads,
   loadFailedUploads,
@@ -45,9 +46,7 @@ export function useUpload(enabled: boolean, onUploaded: (receipt: UploadReceipt,
   useEffect(() => {
     if (!enabled) return
     const onPaste = (event: ClipboardEvent) => {
-      const files = Array.from(event.clipboardData?.items ?? [])
-        .map((item) => (item.kind === 'file' ? item.getAsFile() : null))
-        .filter((file): file is File => !!file && file.type.startsWith('image/'))
+      const files = Array.from(event.clipboardData?.files ?? []).filter(fileKind)
       if (files.length) {
         event.preventDefault()
         addFiles(files)

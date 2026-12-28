@@ -1,25 +1,23 @@
 import { LinkSimpleIcon } from '@phosphor-icons/react/LinkSimple'
 import { useTranslation } from 'react-i18next'
-import type { ImageItem } from '../types'
+import type { MediaItem } from '../types'
 import { formatBytes, formatDate, shareLink } from '../utils'
 import { copyLink } from './CopyMenu'
 import { Thumbnail } from './Thumbnail'
 
-export function ImageCard({
+export function MediaCard({
   item,
   onOpen,
   onTag,
 }: {
-  item: ImageItem
+  item: MediaItem
   onTag: (tag: string) => void
   onOpen: () => void
 }) {
   const { t } = useTranslation()
   return (
     <article className="tile">
-      <button className="tile-image" onClick={onOpen} aria-label={item.display_name}>
-        <Thumbnail item={item} />
-      </button>
+      <Thumbnail className="tile-image" item={item} onOpen={onOpen} />
       <div className="tile-info">
         <div className="tile-name" title={item.display_name}>
           {item.display_name}

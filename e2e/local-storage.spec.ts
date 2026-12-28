@@ -19,7 +19,8 @@ async function legacyDatabase(page: Page, receipt?: UploadReceipt) {
             resolve()
             return
           }
-          localStorage.setItem('picplat-media:' + entry.media.id, JSON.stringify(entry))
+          const { kind, duration, ...media } = entry.media
+          localStorage.setItem('picplat-media:' + media.id, JSON.stringify({ ...entry, media }))
           localStorage.setItem('picplat-media:damaged', 'unreadable')
           const tx = db.transaction('failed', 'readwrite')
           tx.objectStore('failed').put({
@@ -62,7 +63,7 @@ test('v1 queue and old localStorage receipts survive upgrade and remain separate
   const retry = page.locator('.queue-row')
   await expect(retry).toContainText('retry.png')
   await expect(retry).toContainText('Public')
-  await expect(retry).toContainText('Please choose a valid image file.')
+  await expect(retry).toContainText('Please choose a valid media file.')
   await page.getByText('Clear queue').click()
   await waitForAppShell(page)
   await context.setOffline(true)

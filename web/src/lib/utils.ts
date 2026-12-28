@@ -1,1 +1,1 @@
-export { formatBytes, formatDate, createId, imageLink } from '../utils'
+export { formatBytes, formatDate, createId, mediaLink } from '../utils'

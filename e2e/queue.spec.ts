@@ -59,12 +59,12 @@ test('invalid image is rejected and a valid queued file still uploads', async ({
   await expect(page.getByLabel('Show in public gallery')).toHaveCount(1)
   await page.getByLabel('Show in public gallery').check()
   await page.getByRole('button', { name: 'Start upload' }).click()
-  await expect(page.getByText('Skipped non-image files')).toBeVisible()
+  await expect(page.getByText('Skipped non-media files')).toBeVisible()
   await expect(page.locator('.queue')).not.toContainText('skip.txt')
-  await expect(page.locator('.queue')).toContainText('Please choose a valid image file.')
+  await expect(page.locator('.queue')).toContainText('Please choose a valid media file.')
   await expect(page.getByRole('article')).toContainText('valid.png')
   await page.getByLabel('Language').selectOption('zh')
-  await expect(page.locator('.queue')).toContainText('请选择有效的图片文件')
+  await expect(page.locator('.queue')).toContainText('请选择有效的媒体文件')
   await page.getByRole('button', { name: '清空' }).click()
   await page.reload()
   await expect(page.getByRole('article')).toHaveCount(1)
@@ -80,7 +80,7 @@ test('paste, cancel, retry and duplicate upload keep distinct media', async ({ p
     data.items.add(new File([png], 'pasted.png', { type: png.type }))
     window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data }))
   })
-  await expect(page.getByText('Added 1 image from the clipboard')).toBeVisible()
+  await expect(page.getByText('Added 1 file from the clipboard')).toBeVisible()
   let unblock!: () => void
   const pause = new Promise<void>((resolve) => {
     unblock = resolve
@@ -128,13 +128,13 @@ test('switching views during upload preserves the batch and respects the current
   await started
   await page.getByRole('navigation').getByText('Public gallery').click()
   await page.getByLabel('Search by file or tag').fill('other')
-  await expect(page.getByText('No matching images')).toBeVisible()
+  await expect(page.getByText('No matching media')).toBeVisible()
   const filtered = page.waitForResponse((response) => new URL(response.url()).searchParams.get('q') === 'other')
   resolve()
   const response = await filtered
   expect(response.ok()).toBeTruthy()
   expect((await response.json()).items).toEqual([])
-  await expect(page.getByText('No matching images')).toBeVisible()
+  await expect(page.getByText('No matching media')).toBeVisible()
   await expect(page.getByRole('article')).toHaveCount(0)
   await page.getByLabel('Search by file or tag').clear()
   await expect(page.getByRole('article')).toContainText('icon-192.png')

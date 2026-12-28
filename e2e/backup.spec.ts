@@ -28,7 +28,7 @@ test('JSON backup is isolated per browser, validated, merged and usable after lo
   const card = page.getByRole('article')
   await card.getByText('Remove local record').click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog).toContainText('The server image cannot be deleted')
+  await expect(dialog).toContainText('The file on the server cannot be deleted')
   await expectNoAccountOrDeleteActions(page)
   await dialog.getByText('Cancel').click()
   await expect(card).toHaveCount(1)
@@ -90,6 +90,9 @@ test('wrong site, invalid links and bad metadata fail before any records are wri
       { tags: [1] },
       { display_name: '' },
       { visibility: 'private' },
+      { kind: 'audio' },
+      { duration: -1 },
+      { content_type: 'image/unknown' },
       { expires_at: 1e15 },
       { id: '../other' },
       { created_at: 'invalid' },

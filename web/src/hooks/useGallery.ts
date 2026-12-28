@@ -1,7 +1,7 @@
 import { errorCode, type ErrorCode } from '../lib/apiError'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { listImages } from '../api'
-import type { ImageItem, SortMode } from '../types'
+import { listMedia } from '../api'
+import type { MediaItem, SortMode } from '../types'
 
 type GalleryFilters = { query: string; tag: string; sort: SortMode }
 
@@ -11,7 +11,7 @@ export function useGallery(visible: boolean) {
   const [sort, setSort] = useState<SortMode>('newest')
   const filters = useMemo(() => ({ query, tag, sort }), [query, tag, sort])
 
-  const [items, setItems] = useState<ImageItem[]>([])
+  const [items, setItems] = useState<MediaItem[]>([])
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
@@ -27,7 +27,7 @@ export function useGallery(visible: boolean) {
     setLoadingMore(false)
     setNextCursor(null)
     try {
-      const page = await listImages(filters)
+      const page = await listMedia(filters)
       if (currentGeneration !== generation.current) return
       setItems(page.items)
       setNextCursor(page.next_cursor ?? null)
@@ -67,7 +67,7 @@ export function useGallery(visible: boolean) {
     const currentGeneration = generation.current
     setLoadingMore(true)
     try {
-      const page = await listImages({ ...filters, cursor: nextCursor })
+      const page = await listMedia({ ...filters, cursor: nextCursor })
       if (currentGeneration !== generation.current) return
       setItems((current) => [...current, ...page.items])
       setNextCursor(page.next_cursor ?? null)
@@ -80,7 +80,7 @@ export function useGallery(visible: boolean) {
     }
   }, [loadingMore, nextCursor, filters])
   const add = useCallback(
-    (item: ImageItem) => {
+    (item: MediaItem) => {
       if (item.visibility !== 'public' || item.moderation_status !== 'approved') return
       // The user may have changed views or filters while this upload ran.
       const filters = latest.current

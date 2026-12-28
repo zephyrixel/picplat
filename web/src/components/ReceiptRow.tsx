@@ -1,5 +1,4 @@
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise'
-import { FileImageIcon } from '@phosphor-icons/react/FileImage'
 import { GlobeHemisphereWestIcon } from '@phosphor-icons/react/GlobeHemisphereWest'
 import { LinkSimpleIcon } from '@phosphor-icons/react/LinkSimple'
 import { PencilSimpleIcon } from '@phosphor-icons/react/PencilSimple'
@@ -7,7 +6,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import { errorCode } from '../lib/apiError'
-import type { ImageItem, UploadReceipt } from '../types'
+import type { MediaItem, UploadReceipt } from '../types'
 import { formatBytes, formatDate } from '../utils'
 import type { ReceiptAction } from './ReceiptDialog'
 import { ShareLinks } from './ShareLinks'
@@ -24,7 +23,7 @@ export function ReceiptRow({
   receipt: UploadReceipt
   online: boolean
   onSelect: (selection: ReceiptAction) => void
-  onOpen: (media: ImageItem) => void
+  onOpen: (media: MediaItem) => void
   onSave: (receipt: UploadReceipt) => Promise<void>
 }) {
   const { t } = useTranslation()
@@ -35,7 +34,7 @@ export function ReceiptRow({
   const refresh = async () => {
     setBusy(true)
     try {
-      const updated = await api<ImageItem>('/api/media/' + encodeURIComponent(media.id))
+      const updated = await api<MediaItem>('/api/media/' + encodeURIComponent(media.id))
       await onSave({ ...receipt, media: updated })
       notify.success('local.refreshed')
     } catch (e) {
@@ -46,14 +45,12 @@ export function ReceiptRow({
   }
   return (
     <article className="receipt">
-      <button
+      <Thumbnail
         className="receipt-image"
+        item={media}
         disabled={!online || !approved || expired}
-        onClick={() => onOpen(media)}
-        aria-label={media.display_name}
-      >
-        {online && approved && !expired ? <Thumbnail item={media} /> : <FileImageIcon size={32} weight="duotone" />}
-      </button>
+        onOpen={() => onOpen(media)}
+      />
       <div className="receipt-info">
         <div className="receipt-heading">
           <strong title={media.display_name}>{media.display_name}</strong>

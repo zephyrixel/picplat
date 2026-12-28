@@ -17,7 +17,7 @@ test('batch settings, five clipboard formats and an unlisted next batch', async 
       buffer,
     })),
   )
-  await expect(page.locator('.queue')).toContainText('apply to all 2 queued images')
+  await expect(page.locator('.queue')).toContainText('apply to all 2 queued files')
   await page.getByRole('button', { name: 'Start upload' }).click()
   await expect(page.getByRole('article')).toHaveCount(2)
   const results = (await (await request.get('/api/media')).json()).items
@@ -135,7 +135,7 @@ test('report from the public preview requires a reason and confirmation, without
   await card.getByRole('img').click()
   const dialog = page.getByRole('dialog')
   await expectNoAccountOrDeleteActions(page)
-  await dialog.getByText('Report image').click()
+  await dialog.getByText('Report media').click()
   await expect(dialog.getByText('Confirm report')).toBeDisabled()
   await dialog.getByLabel('Reason for reporting').fill('test')
   await dialog.getByText('Cancel').click()
@@ -143,7 +143,7 @@ test('report from the public preview requires a reason and confirmation, without
   try {
     const reports = db.prepare('SELECT media_id, reason FROM reports')
     expect(reports.all()).toEqual([])
-    await dialog.getByText('Report image').click()
+    await dialog.getByText('Report media').click()
     await dialog.getByLabel('Reason for reporting').fill('  Inappropriate content  ')
     const reported = page.waitForResponse('**/api/media/*/report')
     await dialog.getByText('Confirm report').click()
@@ -200,6 +200,6 @@ test('mobile Chinese controls, keyboard editing and local removal confirmation',
   await expect(entry).toContainText('icon-192.png')
   await expect(entry).toContainText('#春日')
   await entry.getByRole('img').click()
-  await expect(dialog.getByText('举报图片')).toBeVisible()
+  await expect(dialog.getByText('举报媒体')).toBeVisible()
   await expectNoAccountOrDeleteActions(page)
 })

@@ -1,13 +1,15 @@
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise'
 import { ArrowsDownUpIcon } from '@phosphor-icons/react/ArrowsDownUp'
-import { XIcon } from '@phosphor-icons/react/X'
+import { FunnelIcon } from '@phosphor-icons/react/Funnel'
 import { ImagesSquareIcon } from '@phosphor-icons/react/ImagesSquare'
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/MagnifyingGlass'
 import { SpinnerGapIcon } from '@phosphor-icons/react/SpinnerGap'
 import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle'
+import { XIcon } from '@phosphor-icons/react/X'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ErrorCode } from '../lib/apiError'
-import type { SortMode } from '../types'
+import { mediaKinds, type MediaKind, type SortMode } from '../types'
 import { VirtualGallery, type VirtualGalleryProps } from './VirtualGallery'
 
 type Props = VirtualGalleryProps & {
@@ -25,7 +27,7 @@ type Props = VirtualGalleryProps & {
 export function Gallery(props: Props) {
   const { t } = useTranslation()
   const {
-    items,
+    items: loaded,
     loading,
     loadingMore,
     hasMore,
@@ -41,7 +43,9 @@ export function Gallery(props: Props) {
     onOpen,
   } = props
   const Title = props.standalone ? 'h1' : 'h2'
-  const hasFilter = Boolean(query || tag)
+  const [kind, setKind] = useState<MediaKind | 'all'>('all')
+  const items = useMemo(() => (kind === 'all' ? loaded : loaded.filter((item) => item.kind === kind)), [kind, loaded])
+  const hasFilter = Boolean(query || tag || kind !== 'all')
   return (
     <section className="library" aria-label={t('gallery.title')}>
       <div className="section-head">
@@ -61,6 +65,21 @@ export function Gallery(props: Props) {
               placeholder={t('gallery.search')}
               aria-label={t('gallery.search')}
             />
+          </label>
+          <label className="sort-picker">
+            <FunnelIcon size={18} />
+            <select
+              value={kind}
+              onChange={(event) => setKind(event.target.value as typeof kind)}
+              aria-label={t('gallery.kind')}
+            >
+              <option value="all">{t('gallery.all')}</option>
+              {mediaKinds.map((value) => (
+                <option key={value} value={value}>
+                  {t(`media.${value}`)}
+                </option>
+              ))}
+            </select>
           </label>
           <label className="sort-picker">
             <ArrowsDownUpIcon size={18} />
@@ -106,7 +125,7 @@ export function Gallery(props: Props) {
           <SpinnerGapIcon className="spin" size={30} />
           <p>{t('gallery.loading')}</p>
         </div>
-      ) : !items.length && !error ? (
+      ) : !items.length && !hasMore && !error ? (
         <div className="empty">
           <div className="empty-icon">
             <ImagesSquareIcon size={34} weight="duotone" />
@@ -115,8 +134,9 @@ export function Gallery(props: Props) {
           <p>{hasFilter ? t('gallery.tryAgain') : t('gallery.first')}</p>
         </div>
       ) : (
-        items.length > 0 && (
+        (items.length > 0 || (hasMore && !error)) && (
           <VirtualGallery
+            key={kind}
             items={items}
             hasMore={hasMore && !error}
             onTag={onTag}

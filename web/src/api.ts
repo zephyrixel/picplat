@@ -1,6 +1,6 @@
 import { readLocal, writeLocal } from './lib/localStorage'
 import { ApiError } from './lib/apiError'
-import type { GalleryPage, ImageItem, MediaChanges, UploadOptions, UploadReceipt, SortMode } from './types'
+import type { GalleryPage, MediaItem, MediaChanges, UploadOptions, UploadReceipt, SortMode } from './types'
 
 async function request(path: string, init?: RequestInit) {
   const response = await fetch(path, { ...init, cache: 'no-store' }).catch((error) => {
@@ -19,7 +19,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function updateMedia(receipt: UploadReceipt, changes: MediaChanges) {
-  return api<ImageItem>('/api/media/' + encodeURIComponent(receipt.media.id), {
+  return api<MediaItem>('/api/media/' + encodeURIComponent(receipt.media.id), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', 'X-Management-Token': receipt.management_token },
     body: JSON.stringify(changes),
@@ -174,7 +174,7 @@ async function uploadMultipartFile(
   }
 }
 
-export function listImages({
+export function listMedia({
   query = '',
   sort = 'newest' as SortMode,
   cursor,

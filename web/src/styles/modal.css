@@ -16,7 +16,11 @@ body:has(.modal-backdrop) { overflow: hidden }
 .modal-head strong { display: block; font-size: 15px; overflow-wrap: anywhere }
 .modal-head small { display: block; color: var(--muted); margin-top: 4px; font-size: 12px }
 .preview-stage { @apply flex justify-center overflow-hidden bg-wash }
-.preview-stage img { max-width: 100%; max-height: 55dvh; object-fit: contain }
+.preview-stage :is(img, video) { max-width: 100%; max-height: 55dvh; object-fit: contain }
+.preview-stage video { width: 100%; background: #0a1a12 }
+.audio-preview, .preview-message { @apply flex w-full flex-col items-center gap-4 px-4 py-8 text-center text-sage }
+.audio-preview audio { width: min(100%, 440px) }
+.preview-message { color: var(--clay); font-size: 14px; text-wrap: balance }
 .share-grid { @apply grid gap-2 px-5 pt-5; grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)) }
 .share-btn { min-width: 0; font-size: 12px; padding-inline: 6px }
 .modal-actions { flex-wrap: wrap }

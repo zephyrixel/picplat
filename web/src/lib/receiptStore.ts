@@ -54,5 +54,11 @@ export async function migrateLocalReceipts() {
 
 export async function loadReceipts() {
   const db = await uploadDatabase()
-  return db.getAll('receipts')
+  const receipts = await db.getAll('receipts')
+  // Pre-media IndexedDB records were all images.
+  for (const { media } of receipts) {
+    media.kind ??= 'image'
+    media.duration ??= null
+  }
+  return receipts
 }

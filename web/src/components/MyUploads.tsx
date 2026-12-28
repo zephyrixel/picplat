@@ -3,7 +3,7 @@ import { KeyIcon } from '@phosphor-icons/react/Key'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Receipts } from '../hooks/useReceipts'
-import type { ImageItem } from '../types'
+import type { MediaItem } from '../types'
 import { BackupActions } from './BackupActions'
 import { ReceiptDialog, type ReceiptAction } from './ReceiptDialog'
 import { ReceiptRow } from './ReceiptRow'
@@ -15,7 +15,7 @@ export function MyUploads({
 }: {
   receipts: Receipts
   online: boolean
-  onOpen: (media: ImageItem) => void
+  onOpen: (media: MediaItem) => void
 }) {
   const { t } = useTranslation()
   const [selection, setSelection] = useState<ReceiptAction>()

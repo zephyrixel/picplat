@@ -38,7 +38,14 @@ export default defineConfig({
     outDir: 'web/dist',
     emptyOutDir: true,
     rolldownOptions: {
-      output: { codeSplitting: { groups: [{ name: 'phosphor', test: /@phosphor-icons/ }] } },
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'phosphor', test: /@phosphor-icons/ },
+            { name: 'gsap', test: /node_modules\/gsap\// },
+          ],
+        },
+      },
     },
   },
   server: {

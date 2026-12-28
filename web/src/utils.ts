@@ -1,4 +1,4 @@
-import type { ImageItem } from './types'
+import type { MediaItem } from './types'
 
 export const formatBytes = (bytes: number) => {
   const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte']
@@ -15,10 +15,26 @@ export const formatDate = (value: string | number) =>
     new Date(value),
   )
 export const createId = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
-export const imageLink = (url: string, id: string) => url || `${location.origin}/i/${id}`
+export const mediaLink = (url: string, id: string) => url || `${location.origin}/i/${id}`
 
-export function shareLink(item: ImageItem, variant = false) {
-  const url = imageLink(variant ? (item.variant_url ?? '') : item.url, item.id)
+export function formatDuration(seconds: number) {
+  const total = Math.round(seconds)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total / 60) % 60
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${hours ? hours + ':' + pad(minutes) : minutes}:${pad(total % 60)}`
+}
+
+export function previewLink(item: MediaItem) {
+  if (item.preview_url) return item.preview_url
+  const url = mediaLink(item.url, item.id)
+  if (item.kind === 'image' || url.startsWith('/')) return url
+  // The app CSP allows audio and video from this origin only, even with a CDN.
+  return `/i/${item.id}${new URL(url, location.origin).search}`
+}
+
+export function shareLink(item: MediaItem, path = item.url) {
+  const url = mediaLink(path, item.id)
   // Preserve the exact signed path and query when copying a link off-site.
   return url.startsWith('/') ? `${location.origin}${url}` : url
 }

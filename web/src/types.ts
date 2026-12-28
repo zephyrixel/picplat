@@ -1,6 +1,9 @@
 import type { ErrorCode } from './lib/apiError'
 
-export type ImageItem = {
+export const mediaKinds = ['image', 'video', 'audio'] as const
+export type MediaKind = (typeof mediaKinds)[number]
+
+export type MediaItem = {
   id: string
   display_name: string
   visibility: Visibility
@@ -9,6 +12,8 @@ export type ImageItem = {
   size: number
   created_at: string
   content_type: string
+  kind: MediaKind
+  duration: number | null
   thumbnail_url?: string
   variant_url?: string
   preview_url?: string
@@ -22,11 +27,11 @@ export type ImageItem = {
     attempts: number
   }
 }
-export type GalleryPage = { items: ImageItem[]; next_cursor?: string | null; has_more: boolean }
+export type GalleryPage = { items: MediaItem[]; next_cursor?: string | null; has_more: boolean }
 export type SortMode = 'newest' | 'oldest' | 'largest'
 export type UploadStatus = 'queued' | 'waiting' | 'uploading' | 'done' | 'error' | 'cancelled'
-export type UploadOptions = Pick<ImageItem, 'visibility' | 'tags'>
-export type MediaChanges = Partial<Pick<ImageItem, 'display_name' | 'visibility' | 'tags'>>
+export type UploadOptions = Pick<MediaItem, 'visibility' | 'tags'>
+export type MediaChanges = Partial<Pick<MediaItem, 'display_name' | 'visibility' | 'tags'>>
 export type UploadItem = UploadOptions & {
   id: string
   file: File
@@ -36,4 +41,4 @@ export type UploadItem = UploadOptions & {
   mediaId?: string
 }
 export type Visibility = 'unlisted' | 'public'
-export type UploadReceipt = { media: ImageItem; management_token: string }
+export type UploadReceipt = { media: MediaItem; management_token: string }

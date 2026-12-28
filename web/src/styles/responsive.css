@@ -59,7 +59,10 @@
   .queue { padding: 14px 8px 0 }
   .queue-head { gap: 8px }
   .section-title :is(h1, h2) { font-size: 31px }
-  .library-tools { display: grid; grid-template-columns: 1fr auto; gap: 8px }
+  .library-tools { display: grid; grid-template-columns: 1fr 1.15fr auto; gap: 8px }
+  .sort-picker select { padding-left: 32px; padding-right: 24px; font-size: 12px }
+  .sort-picker > svg { left: 9px; width: 16px }
+  .sort-picker::after { right: 11px }
   .search { grid-column: 1 / -1 }
   .share-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .modal-actions { gap: 6px }
@@ -71,13 +74,19 @@
   .media-fields { gap: 12px }
   .upload-notes { font-size: 12px }
   .queue-row { gap: 5px }
-  .queue-row > svg { display: none }
+  .queue-preview { width: 36px; height: 32px; border-radius: 10px 6px }
+  .queue-preview img { border-radius: inherit }
+  .queue-preview .success { width: 15px; height: 15px }
   .queue-head > span { order: 3; flex-basis: 100% }
   .link-line .secondary-btn { padding-inline: 10px; font-size: 12px }
   .link-line a { padding-left: 6px; font-size: 12px }
   .link-line .secondary-btn svg { display: none }
   .receipt { grid-template-columns: 70px minmax(0, 1fr); gap: 12px; padding: 13px }
   .receipt-image { aspect-ratio: 1 }
+  .receipt-image:has(.media-duration) { padding-bottom: 14px }
+  .receipt-image .play-icon { width: 28px; height: 28px }
+  .receipt-image .play-icon svg { width: 15px }
+  .receipt-image .media-duration { right: 4px; bottom: 3px; font-size: 10px; padding: 1px 5px }
   .receipt-info { display: contents }
   .receipt-heading { grid-column: 2; grid-row: 1; align-self: start }
   .receipt-heading strong { font-size: 14px }
@@ -89,6 +98,8 @@
   .receipt-dialog { padding: 18px }
 }
 @media (max-width: 410px) {
+  .sort-picker select { padding-left: 12px }
+  .sort-picker > svg { display: none }
   .topbar nav a:lang(en) svg { display: none }
   .receipt-actions button { padding-inline: 6px }
   .receipt-actions .secondary-btn svg { display: none }
@@ -96,6 +107,7 @@
 }
 @media (max-width: 375px) {
   .frame { width: calc(100% - 28px) }
+  .queue .share-btn svg { display: none }
   .top-actions { gap: 2px }
   .top-actions > .icon-btn { width: 33px; height: 33px }
   .language-picker select { padding-left: 10px; height: 31px }

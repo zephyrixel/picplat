@@ -3,16 +3,16 @@ import { useTranslation } from 'react-i18next'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { gsap } from 'gsap'
 import { useEffect, useRef, useState } from 'react'
-import type { ImageItem } from '../types'
-import { ImageCard } from './ImageCard'
+import type { MediaItem } from '../types'
+import { MediaCard } from './MediaCard'
 
 export type VirtualGalleryProps = {
-  items: ImageItem[]
+  items: MediaItem[]
   loadingMore: boolean
   hasMore: boolean
   onTag: (tag: string) => void
   onLoadMore: () => void
-  onOpen: (item: ImageItem) => void
+  onOpen: (item: MediaItem) => void
 }
 
 export function VirtualGallery({ items, hasMore, loadingMore, onLoadMore, onOpen, onTag }: VirtualGalleryProps) {
@@ -69,10 +69,18 @@ export function VirtualGallery({ items, hasMore, loadingMore, onLoadMore, onOpen
     }
   }, [ready])
 
+  // If a cursor page added no matches, let the user opt in to searching
+  // further instead of fetching the entire catalog for a rare media type.
+  const [requestedAt, setRequestedAt] = useState<number>()
+  const noNewMatches = requestedAt === items.length
   useEffect(() => {
     const last = virtualRows[virtualRows.length - 1]
-    if (last && last.index >= rows - 2 && hasMore && !loadingMore) onLoadMore()
-  }, [virtualRows, rows, hasMore, loadingMore, onLoadMore])
+    if (!hasMore || loadingMore || noNewMatches) return
+    if (!rows || (last && last.index >= rows - 2)) {
+      setRequestedAt(items.length)
+      onLoadMore()
+    }
+  }, [virtualRows, rows, items.length, hasMore, loadingMore, noNewMatches, onLoadMore])
   return (
     <>
       <div className="gallery-viewport" ref={parentRef}>
@@ -94,7 +102,7 @@ export function VirtualGallery({ items, hasMore, loadingMore, onLoadMore, onOpen
               {Array.from({ length: columns }, (_, column) => items[row.index * columns + column]).map(
                 (item, column) =>
                   item ? (
-                    <ImageCard key={item.id} item={item} onTag={onTag} onOpen={() => onOpen(item)} />
+                    <MediaCard key={item.id} item={item} onTag={onTag} onOpen={() => onOpen(item)} />
                   ) : (
                     <div key={`empty-${column}`} />
                   ),
@@ -107,6 +115,13 @@ export function VirtualGallery({ items, hasMore, loadingMore, onLoadMore, onOpen
         <div className="virtual-loading">
           <SpinnerGapIcon className="spin" size={15} />
           {t('gallery.more')}
+        </div>
+      )}
+      {hasMore && !loadingMore && noNewMatches && (
+        <div className="virtual-loading">
+          <button className="secondary-btn" onClick={onLoadMore}>
+            {t('gallery.loadMore')}
+          </button>
         </div>
       )}
     </>

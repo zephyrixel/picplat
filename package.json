@@ -18,6 +18,7 @@
     "gsap": "^3.15.1",
     "i18next": "^27.2.17",
     "idb": "^7.1.1",
+    "mediabunny": "^1.66.8",
     "react": "latest",
     "react-dom": "latest",
     "react-dropzone": "^20.2.3",

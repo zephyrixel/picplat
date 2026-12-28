@@ -2,12 +2,13 @@ import { CloudArrowUpIcon } from '@phosphor-icons/react/CloudArrowUp'
 import { FolderOpenIcon } from '@phosphor-icons/react/FolderOpen'
 import { useTranslation } from 'react-i18next'
 import { useDropzone } from 'react-dropzone'
+import { mediaAccept } from '../lib/mediaFormats'
 import { notify } from './Toast'
 
 export function UploadDropzone({ onFiles }: { onFiles: (files: File[]) => void }) {
   const { t } = useTranslation()
   const { getRootProps, getInputProps, open, isDragActive } = useDropzone({
-    accept: { 'image/*': [] },
+    accept: mediaAccept,
     multiple: true,
     noClick: true,
     onDropAccepted: onFiles,

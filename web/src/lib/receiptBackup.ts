@@ -1,5 +1,6 @@
 import * as v from 'valibot'
-import type { UploadReceipt } from '../types'
+import { mediaKinds, type UploadReceipt } from '../types'
+import { mediaFormats } from './mediaFormats'
 import { validName, validTags } from './metadata'
 
 const integer = v.pipe(v.number(), v.safeInteger(), v.minValue(0))
@@ -37,7 +38,9 @@ const receiptSchema = v.pipe(
         v.check((date) => Number.isFinite(Date.parse(date))),
       ),
       moderation_status: v.picklist(['approved', 'pending', 'rejected']),
-      content_type: v.picklist(['image/jpeg', 'image/png', 'image/webp', 'image/gif']),
+      content_type: v.picklist(Object.keys(mediaFormats)),
+      kind: v.optional(v.picklist(mediaKinds), 'image'),
+      duration: v.optional(v.nullable(v.pipe(v.number(), v.finite(), v.minValue(0))), null),
       size: integer,
       width: v.nullable(integer),
       height: v.nullable(integer),
@@ -55,6 +58,7 @@ const receiptSchema = v.pipe(
       ),
     }),
   }),
+  v.check(({ media }) => media.content_type.startsWith(media.kind + '/')),
   v.transform((receipt): UploadReceipt => {
     const media = receipt.media
     const path = '/i/' + media.id

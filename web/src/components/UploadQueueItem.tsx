@@ -1,10 +1,10 @@
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise'
-import { CheckCircleIcon } from '@phosphor-icons/react/CheckCircle'
-import { FileImageIcon } from '@phosphor-icons/react/FileImage'
 import { XIcon } from '@phosphor-icons/react/X'
 import { useTranslation } from 'react-i18next'
-import type { ImageItem, UploadItem } from '../types'
-import { formatBytes } from '../utils'
+import { fileKind } from '../lib/mediaFormats'
+import type { MediaItem, UploadItem } from '../types'
+import { formatBytes, formatDuration } from '../utils'
+import { QueuePreview } from './QueuePreview'
 import { ShareLinks } from './ShareLinks'
 
 export function UploadQueueItem({
@@ -17,7 +17,7 @@ export function UploadQueueItem({
 }: {
   canRetry: boolean
   item: UploadItem
-  result?: ImageItem
+  result?: MediaItem
   onRetry: () => void
   onCancel: () => void
   onRemove: () => void
@@ -27,15 +27,12 @@ export function UploadQueueItem({
   const meta = result ?? item
   return (
     <div className="queue-row">
-      {result ? (
-        <CheckCircleIcon className="success" size={24} weight="duotone" />
-      ) : (
-        <FileImageIcon size={22} weight="duotone" className="file-icon" />
-      )}
+      <QueuePreview file={item.file} kind={result?.kind ?? fileKind(item.file) ?? 'image'} done={!!result} />
       <div className="file-main">
         <div className="file-name">{result?.display_name ?? item.file.name}</div>
         <div className="file-meta">
           {formatBytes(result?.size ?? item.file.size)}
+          {result?.duration != null && <> · {formatDuration(result.duration)}</>}
           {item.status !== 'queued' && (
             <>
               {' '}

@@ -9,7 +9,7 @@ test('upload, gallery, clipboard formats, public delivery and no user deletion',
   const url = site.origin + '/i/' + item.id
   const variant = site.origin + '/v/' + item.id
   await page.reload()
-  await expect(page.getByText('1 image', { exact: true })).toBeVisible()
+  await expect(page.getByText('1 item', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Copy direct link' }).click()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url)
   await page.getByRole('img', { name: item.display_name }).click()
