@@ -24,6 +24,10 @@ async fn input_file(mut source: impl AsyncRead + Unpin) -> Result<TempPath> {
 }
 
 fn command(program: &str, path: &Path) -> Command {
+    media_command(program, path, "file")
+}
+
+fn media_command(program: &str, path: &Path, protocols: &str) -> Command {
     let mut command = Command::new(program);
     command
         .kill_on_drop(true)
@@ -34,7 +38,7 @@ fn command(program: &str, path: &Path) -> Command {
             "-v",
             "error",
             "-protocol_whitelist",
-            "file",
+            protocols,
             "-format_whitelist",
             "mov,matroska,ogg,avi,asf,flv,mpegts,mpegvideo,mpeg,mp3,wav,flac,aac,aiff",
             "-threads",
@@ -92,9 +96,10 @@ pub async fn has_ffmpeg() -> bool {
     }).await
 }
 
-pub async fn cover(source: impl AsyncRead + Unpin, max: u32) -> Result<Vec<u8>> {
-    let path = input_file(source).await?;
-    let mut cmd = command("ffmpeg", &path);
+// Only the server-generated signed object URL is accepted here. FFmpeg can
+// seek over HTTP (including a trailing moov) without staging the entire file.
+pub async fn cover(url: &str, max: u32) -> Result<Vec<u8>> {
+    let mut cmd = media_command("ffmpeg", Path::new(url), "http,https,tcp,tls");
     cmd.args([
         "-map",
         "0:V:0",

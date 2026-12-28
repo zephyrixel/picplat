@@ -55,6 +55,7 @@ async fn import_legacy(
             let sha256 = digest(&bytes);
             (
                 Blob {
+                    preview_hash: None,
                     key: keys::blob_key(&sha256, "bin"),
                     sha256,
                     size: bytes.len() as i64,

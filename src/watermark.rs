@@ -27,8 +27,12 @@ impl Watermark {
         self.enabled("direct")
     }
 
+    pub fn variants_enabled(&self) -> bool {
+        self.enabled("variants")
+    }
+
     pub fn apply_variant(&self, image: DynamicImage) -> anyhow::Result<DynamicImage> {
-        if self.enabled("variants") {
+        if self.variants_enabled() {
             self.apply(image)
         } else {
             Ok(image)

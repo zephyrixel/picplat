@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::Context;
 use aws_config::{BehaviorVersion, Region};
+use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider};
 use aws_sdk_s3::{
     operation::get_object::GetObjectOutput,
     primitives::ByteStream,
@@ -19,8 +20,50 @@ use axum::{
     response::Response,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use std::{collections::HashMap, sync::Arc};
+use object_store::{
+    aws::{AmazonS3, AmazonS3Builder, AwsCredential},
+    path::Path,
+    signer::Signer,
+    Attribute, Attributes, CredentialProvider, GetOptions, ObjectStore, ObjectStoreExt,
+};
+use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 use tracing::{error, info};
+
+mod direct;
+pub use direct::{SignedPut, TTL};
+
+// Use the SDK's refreshable credential chain (including roles and session
+// tokens) for both object_store and the S3-specific control operations.
+#[derive(Debug)]
+struct Credentials(SharedCredentialsProvider);
+
+#[async_trait::async_trait]
+impl CredentialProvider for Credentials {
+    type Credential = AwsCredential;
+    async fn get_credential(&self) -> object_store::Result<Arc<AwsCredential>> {
+        let creds =
+            self.0
+                .provide_credentials()
+                .await
+                .map_err(|source| object_store::Error::Generic {
+                    store: "AWS credentials",
+                    source: Box::new(source),
+                })?;
+        Ok(Arc::new(AwsCredential {
+            key_id: creds.access_key_id().into(),
+            secret_key: creds.secret_access_key().into(),
+            token: creds.session_token().map(str::to_owned),
+        }))
+    }
+}
+
+fn object_error(error: object_store::Error) -> crate::error::ApiError {
+    if matches!(error, object_store::Error::NotFound { .. }) {
+        return crate::error::missing();
+    }
+    error!(%error, "object store operation failed");
+    api_error(StatusCode::BAD_GATEWAY, "对象存储操作失败")
+}
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct MultipartPart {
@@ -39,6 +82,7 @@ pub struct LegacyObject {
 pub struct Storage {
     config: Arc<AppConfig>,
     client: Option<S3Client>,
+    objects: Option<Arc<AmazonS3>>,
 }
 
 pub fn s3_error((status, body): crate::error::ApiError) -> anyhow::Error {
@@ -46,11 +90,33 @@ pub fn s3_error((status, body): crate::error::ApiError) -> anyhow::Error {
 }
 
 impl Storage {
-    pub fn new(config: Arc<AppConfig>, client: Option<S3Client>) -> Self {
-        Self { config, client }
+    pub fn new(
+        config: Arc<AppConfig>,
+        connection: Option<(S3Client, SharedCredentialsProvider)>,
+    ) -> anyhow::Result<Self> {
+        let (client, objects) = if let Some((client, provider)) = connection {
+            let mut builder = AmazonS3Builder::new()
+                .with_bucket_name(config.bucket.as_deref().context("missing S3 bucket")?)
+                .with_region(config.region.clone())
+                .with_credentials(Arc::new(Credentials(provider)))
+                .with_disable_bulk_delete(true);
+            if let Some(endpoint) = &config.endpoint {
+                builder = builder
+                    .with_endpoint(endpoint)
+                    .with_allow_http(endpoint.starts_with("http://"));
+            }
+            (Some(client), Some(Arc::new(builder.build()?)))
+        } else {
+            (None, None)
+        };
+        Ok(Self {
+            config,
+            client,
+            objects,
+        })
     }
 
-    pub async fn from_config(config: Arc<AppConfig>) -> Self {
+    pub async fn from_config(config: Arc<AppConfig>) -> anyhow::Result<Self> {
         let client = if config.storage_configured() {
             let region = Region::new(config.region.clone());
             let shared = aws_config::defaults(BehaviorVersion::latest())
@@ -63,7 +129,12 @@ impl Storage {
             if let Some(endpoint) = &config.endpoint {
                 builder = builder.endpoint_url(endpoint);
             }
-            Some(S3Client::from_conf(builder.build()))
+            Some((
+                S3Client::from_conf(builder.build()),
+                shared
+                    .credentials_provider()
+                    .context("missing AWS credentials provider")?,
+            ))
         } else {
             None
         };
@@ -98,14 +169,59 @@ impl Storage {
         })
     }
 
+    // ObjectStore provides range/stream reads, writes, copy and deletes.
+    // Keep S3's checksum HEAD and resumable multipart metadata in this adapter.
+    pub(crate) fn objects(&self) -> ApiResult<&AmazonS3> {
+        self.objects
+            .as_deref()
+            .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "S3 未配置"))
+    }
+
+    pub async fn presign_get(&self, key: &str) -> ApiResult<String> {
+        self.objects()?
+            .signed_url(
+                http::Method::GET,
+                &Path::from(key),
+                Duration::from_secs(300),
+            )
+            .await
+            .map(String::from)
+            .map_err(object_error)
+    }
+
+    pub async fn prefix(&self, key: &str, size: u64, mime: &str) -> ApiResult<Bytes> {
+        // Fixed-size headers cover most images, including all browser previews.
+        let limit = match mime {
+            "image/png" | "image/gif" | "image/webp" | "image/bmp" => 32,
+            _ => 64 * 1024,
+        };
+        let range = 0..size.min(limit);
+        let result = self
+            .objects()?
+            .get_opts(
+                &Path::from(key),
+                GetOptions::new().with_range(Some(range.clone())),
+            )
+            .await
+            .map_err(object_error)?;
+        if result.range != range || result.meta.size != size {
+            return Err(api_error(StatusCode::BAD_GATEWAY, "对象存储返回的范围无效"));
+        }
+        result.bytes().await.map_err(object_error)
+    }
+
     pub async fn deliver(
         &self,
         key: &str,
         mime: &str,
-        range: Option<String>,
+        range: Option<Range<u64>>,
     ) -> ApiResult<Response> {
         let partial = range.is_some();
-        let object = self.read_range(key, range).await?;
+        let object = self
+            .objects()?
+            .get_opts(&Path::from(key), GetOptions::new().with_range(range))
+            .await
+            .map_err(object_error)?;
         // Use the catalog's sniffed MIME, never object headers or URL suffixes.
         let mut builder = Response::builder();
         if format::kind_for(mime).is_some() {
@@ -120,18 +236,23 @@ impl Storage {
                 "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'");
         }
         if partial {
-            let range = object.content_range().ok_or_else(|| {
-                api_error(StatusCode::BAD_GATEWAY, "对象存储未返回请求的字节范围")
-            })?;
-            builder = builder
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::CONTENT_RANGE, range);
-        }
-        if let Some(size) = object.content_length() {
-            builder = builder.header(header::CONTENT_LENGTH, size);
+            let range = &object.range;
+            builder = builder.status(StatusCode::PARTIAL_CONTENT).header(
+                header::CONTENT_RANGE,
+                format!(
+                    "bytes {}-{}/{}",
+                    range.start,
+                    range.end - 1,
+                    object.meta.size
+                ),
+            );
         }
         builder
-            .body(Body::new(object.body.into_inner()))
+            .header(
+                header::CONTENT_LENGTH,
+                object.range.end - object.range.start,
+            )
+            .body(Body::from_stream(object.into_stream()))
             .map_err(|_| api_error(StatusCode::BAD_GATEWAY, "对象存储响应头无效"))
     }
 
@@ -176,7 +297,7 @@ impl Storage {
             item.meta.display_name = String::from_utf8(URL_SAFE_NO_PAD.decode(name)?)?;
         }
         anyhow::ensure!(
-            item.manifest_key() == key && item.blob.key.starts_with(keys::BLOB_PREFIX),
+            item.manifest_key() == key && keys::is_blob(&item.blob.key),
             "invalid manifest {key}"
         );
         Ok(item)
@@ -204,32 +325,31 @@ impl Storage {
     async fn put_with_metadata(
         &self,
         key: &str,
-        bytes: impl Into<ByteStream>,
+        bytes: impl Into<Bytes>,
         content_type: &str,
         dimensions: Option<(u32, u32)>,
         metadata: HashMap<String, String>,
     ) -> ApiResult<()> {
-        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
-        let bucket = self.bucket()?;
-        let mut request = client
-            .put_object()
-            .bucket(bucket)
-            .key(key)
-            .body(bytes.into())
-            .content_type(content_type);
-        request = request.cache_control("private, no-store");
+        let mut attributes = Attributes::new();
+        attributes.insert(Attribute::ContentType, content_type.to_owned().into());
+        attributes.insert(Attribute::CacheControl, "private, no-store".into());
         if let Some((width, height)) = dimensions {
-            request = request
-                .metadata("width", width.to_string())
-                .metadata("height", height.to_string());
+            attributes.insert(
+                Attribute::Metadata("width".into()),
+                width.to_string().into(),
+            );
+            attributes.insert(
+                Attribute::Metadata("height".into()),
+                height.to_string().into(),
+            );
         }
         for (name, value) in metadata {
-            request = request.metadata(name, value);
+            attributes.insert(Attribute::Metadata(name.into()), value.into());
         }
-        request.send().await.map_err(|e| {
-            error!(error = %e, key, "S3 upload failed");
-            api_error(StatusCode::BAD_GATEWAY, "对象存储上传失败，请检查 S3 配置")
-        })?;
+        self.objects()?
+            .put_opts(&Path::from(key), bytes.into().into(), attributes.into())
+            .await
+            .map_err(object_error)?;
         Ok(())
     }
 
@@ -331,6 +451,7 @@ impl Storage {
         key: &str,
         upload_id: &str,
         parts: &[MultipartPart],
+        checksums: &[String],
     ) -> ApiResult<()> {
         if parts.is_empty() {
             return Err(api_error(StatusCode::BAD_REQUEST, "至少需要一个已上传分片"));
@@ -339,8 +460,10 @@ impl Storage {
         let bucket = self.bucket()?;
         let completed = parts
             .iter()
-            .map(|part| {
+            .enumerate()
+            .map(|(index, part)| {
                 CompletedPart::builder()
+                    .set_checksum_sha256(checksums.get(index).cloned())
                     .part_number(part.part_number)
                     .e_tag(&part.etag)
                     .build()
@@ -355,6 +478,7 @@ impl Storage {
             .key(key)
             .upload_id(upload_id)
             .multipart_upload(multipart)
+            .set_if_none_match((!checksums.is_empty()).then(|| "*".to_owned()))
             .send()
             .await
             .map_err(|error| {
@@ -383,21 +507,12 @@ impl Storage {
             }
         }
     }
-    pub async fn stream(&self, key: &str) -> ApiResult<impl tokio::io::AsyncRead + Unpin> {
-        Ok(self.read(key).await?.body.into_async_read())
-    }
-
     async fn read(&self, key: &str) -> ApiResult<GetObjectOutput> {
-        self.read_range(key, None).await
-    }
-
-    async fn read_range(&self, key: &str, range: Option<String>) -> ApiResult<GetObjectOutput> {
         let client = self.require_client("S3 未配置，媒体暂不可用")?;
         client
             .get_object()
             .bucket(self.bucket()?)
             .key(key)
-            .set_range(range)
             .send()
             .await
             .map_err(|error| {
@@ -413,17 +528,59 @@ impl Storage {
             })
     }
 
-    pub async fn get_object(&self, key: &str) -> ApiResult<Bytes> {
-        self.read(key)
-            .await?
-            .body
-            .collect()
+    // A decoder can seek (e.g. TIFF) or stop early (e.g. GIF frame 1).
+    // The catalog already has the size, so no HEAD or temporary file is needed.
+    pub async fn decode_image(&self, blob: &Blob) -> ApiResult<image::DynamicImage> {
+        let meta = object_store::ObjectMeta {
+            location: Path::from(blob.key.as_str()),
+            size: blob.size as u64,
+            last_modified: chrono::DateTime::UNIX_EPOCH,
+            e_tag: None,
+            version: None,
+        };
+        self.decode(meta, &blob.content_type).await
+    }
+
+    pub async fn decode_preview(&self, key: &str) -> ApiResult<image::DynamicImage> {
+        let meta = self
+            .objects()?
+            .head(&Path::from(key))
             .await
-            .map(|body| body.into_bytes())
-            .map_err(|error| {
-                error!(error = %error, key, "S3 object stream failed");
-                api_error(StatusCode::BAD_GATEWAY, "读取文件失败")
-            })
+            .map_err(object_error)?;
+        self.decode(meta, "image/webp").await
+    }
+
+    async fn decode(
+        &self,
+        meta: object_store::ObjectMeta,
+        mime: &str,
+    ) -> ApiResult<image::DynamicImage> {
+        let invalid = || api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "原图不是有效图片");
+        let format = format::decoder(mime).ok_or_else(invalid)?;
+        let store = self
+            .objects
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "S3 未配置"))?;
+        let reader = object_store::buffered::BufReader::new(store, &meta);
+        let input = tokio_util::io::SyncIoBridge::new(reader);
+        tokio::task::spawn_blocking(move || {
+            format::decode_reader(input, format, 16384, 128 * 1024 * 1024)
+        })
+        .await
+        .map_err(|_| invalid())?
+        .map_err(|_| invalid())
+    }
+
+    // Only the compatibility transport needs the entire staged multipart body.
+    pub async fn get_object(&self, key: &str) -> ApiResult<Bytes> {
+        self.objects()?
+            .get(&Path::from(key))
+            .await
+            .map_err(object_error)?
+            .bytes()
+            .await
+            .map_err(object_error)
     }
     pub async fn list(&self, prefix: &str) -> ApiResult<Vec<String>> {
         let client = self.require_client("S3 未配置")?;
@@ -448,7 +605,13 @@ impl Storage {
         for variant in self.list(&variant_prefix(key)).await? {
             self.delete(&variant).await?;
         }
-        self.delete(&thumbnail_key(key)).await?;
+        if key.starts_with(keys::DIRECT_PREFIX) {
+            for thumbnail in self.list(&keys::preview_prefix(key)).await? {
+                self.delete(&thumbnail).await?;
+            }
+        } else {
+            self.delete(&thumbnail_key(key)).await?;
+        }
         self.delete(key).await
     }
 
@@ -468,18 +631,9 @@ impl Storage {
             .map_err(|error| error.to_string())
     }
     pub async fn delete(&self, key: &str) -> ApiResult<()> {
-        let client = self.require_client("S3 未配置，删除功能暂不可用")?;
-        let bucket = self.bucket()?;
-        client
-            .delete_object()
-            .bucket(bucket)
-            .key(key)
-            .send()
+        self.objects()?
+            .delete(&Path::from(key))
             .await
-            .map_err(|e| {
-                error!(error = %e, key, "S3 delete failed");
-                api_error(StatusCode::BAD_GATEWAY, "对象删除失败")
-            })?;
-        Ok(())
+            .map_err(object_error)
     }
 }

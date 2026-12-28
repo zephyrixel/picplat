@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Clone, Debug, Serialize)]
 pub struct ModerationPayload<'a> {
     pub event: &'static str,
+    pub get_url: Option<String>,
     pub key: &'a str,
     pub sha256: &'a str,
     pub size: i64,
@@ -95,6 +96,7 @@ mod tests {
             Arc::new(config),
             ModerationPayload {
                 event: "upload",
+                get_url: None,
                 key: "x",
                 sha256: "digest",
                 size: 3,

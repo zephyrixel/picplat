@@ -127,11 +127,10 @@ impl VariantSpec {
 }
 
 pub(super) fn encode_variant(
-    source: &[u8],
+    image: DynamicImage,
     spec: VariantSpec,
     watermark: &Watermark,
 ) -> Result<Vec<u8>, String> {
-    let image = image::load_from_memory(source).map_err(|_| "原图不是有效图片".to_owned())?;
     let image = resize_variant(image, spec.width, spec.height);
     let image = watermark
         .apply_variant(image)
@@ -239,12 +238,8 @@ mod tests {
     #[test]
     fn variants_resize_without_upscaling_and_encode_webp() {
         let source = DynamicImage::new_rgb8(800, 400);
-        let mut source_bytes = Cursor::new(Vec::new());
-        source
-            .write_to(&mut source_bytes, ImageFormat::Png)
-            .expect("source should encode");
         let bytes = encode_variant(
-            source_bytes.get_ref(),
+            source.clone(),
             VariantSpec {
                 width: Some(120),
                 height: Some(120),

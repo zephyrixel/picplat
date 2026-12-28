@@ -169,7 +169,7 @@ pub async fn complete(
     let parts = select_multipart_parts(parts, body.parts, s.size as i64)?;
     state
         .storage
-        .complete_multipart_upload(&s.key, &s.remote_id, &parts)
+        .complete_multipart_upload(&s.key, &s.remote_id, &parts, &[])
         .await?;
     let result = state.storage.get_object(&s.key).await;
     if state.storage.delete(&s.key).await.is_ok() {

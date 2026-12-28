@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     error::{api_error, catalog_failure, missing, ApiResult},
-    keys::{legacy_thumbnail_source, thumbnail_key},
+    keys::legacy_thumbnail_source,
     model::Media,
 };
 use axum::{
@@ -76,22 +76,30 @@ async fn deliver(
         ));
     }
     let thumb = !variant && (query.thumbnail.as_deref() == Some("1") || old_thumbnail.is_some());
-    let mut response = if thumb {
-        if !blob.can_thumbnail() {
-            return Err(missing());
-        }
+    if thumb && !blob.can_thumbnail() {
+        return Err(missing());
+    }
+    // Server-generated thumbnails already have the variant watermark. A
+    // browser preview only needs it at delivery, never during finalize.
+    let mark_preview = thumb
+        && blob.preview_hash.is_some()
+        && blob.can_transform()
+        && state.config.watermark.variants_enabled();
+    let mut response = if let Some(spec) = spec {
+        deliver_variant(state, key, spec).await?
+    } else if thumb && !mark_preview {
         state
             .storage
-            .deliver(&thumbnail_key(key), "image/webp", None)
+            .deliver(&blob.thumbnail_key(), "image/webp", None)
             .await?
-    } else if let Some(spec) = spec {
-        deliver_variant(state, key, spec).await?
-    } else if state.config.watermark.direct_enabled() && blob.can_transform() {
-        let source = state.storage.get_object(key).await?;
+    } else if mark_preview || state.config.watermark.direct_enabled() && blob.can_transform() {
+        let image = if mark_preview {
+            state.storage.decode_preview(&blob.thumbnail_key()).await?
+        } else {
+            state.storage.decode_image(blob).await?
+        };
         let config = state.config.clone();
         let bytes = tokio::task::spawn_blocking(move || {
-            let image = image::load_from_memory(&source)
-                .map_err(|_| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "原图不是有效图片"))?;
             let image = config
                 .watermark
                 .apply(image)
@@ -175,7 +183,7 @@ async fn deliver(
     Ok(response)
 }
 
-fn single_range(headers: &HeaderMap, size: u64) -> Option<String> {
+fn single_range(headers: &HeaderMap, size: u64) -> Option<std::ops::Range<u64>> {
     let mut values = headers.get_all(header::RANGE).iter();
     let (unit, span) = values.next()?.to_str().ok()?.split_once('=')?;
     if values.next().is_some() || !unit.eq_ignore_ascii_case("bytes") {
@@ -194,7 +202,7 @@ fn single_range(headers: &HeaderMap, size: u64) -> Option<String> {
         (start, "") => (number(start)?, last),
         (start, end) => (number(start)?, number(end)?.min(last)),
     };
-    (start <= end).then(|| format!("bytes={start}-{end}"))
+    (start <= end).then_some(start..end + 1)
 }
 
 async fn deliver_variant(state: &AppState, key: &str, spec: VariantSpec) -> ApiResult<Response> {
@@ -208,18 +216,15 @@ async fn deliver_variant(state: &AppState, key: &str, spec: VariantSpec) -> ApiR
         result => return result,
     }
     let _guard = state.catalog.lock_write(key.to_owned()).await;
-    if state
+    let blob = state
         .catalog
         .source(key)
         .map_err(catalog_failure)?
-        .is_none()
-    {
-        return Err(missing());
-    }
-    let source = storage.get_object(key).await?;
+        .ok_or_else(missing)?;
+    let image = storage.decode_image(&blob).await?;
     let config = state.config.clone();
     let encoded =
-        tokio::task::spawn_blocking(move || encode_variant(&source, spec, &config.watermark))
+        tokio::task::spawn_blocking(move || encode_variant(image, spec, &config.watermark))
             .await
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "生成图片变体失败"))?
             .map_err(|error| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, error))?;

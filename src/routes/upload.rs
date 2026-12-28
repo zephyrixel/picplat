@@ -83,7 +83,11 @@ pub(super) async fn receive(
     publish(state, meta, blob, Some(bytes)).await
 }
 
-fn check_size(config: &crate::config::AppConfig, kind: Kind, size: u64) -> ApiResult<()> {
+pub(super) fn check_size(
+    config: &crate::config::AppConfig,
+    kind: Kind,
+    size: u64,
+) -> ApiResult<()> {
     if size > config.max_bytes(kind) {
         return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "文件超过大小限制"));
     }
@@ -97,8 +101,8 @@ pub struct Instant {
     meta: Metadata,
 }
 
-// A public digest-only lookup would reveal whether an unlisted file exists.
-// A previous upload receipt lets its holder reuse the bytes without sending them.
+// Receipt-based reuse remains available even when the deployment disables
+// direct upload and digest-based discovery.
 pub async fn instant(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -120,11 +124,21 @@ pub async fn instant(
 }
 
 async fn review(state: &AppState, item: &Media) -> anyhow::Result<ModerationStatus> {
+    if !moderation::configured(&state.config) {
+        return Ok(ModerationStatus::Approved);
+    }
     let b = &item.blob;
     moderation::notify(
         state.config.clone(),
         ModerationPayload {
             event: "upload",
+            get_url: Some(
+                state
+                    .storage
+                    .presign_get(&b.key)
+                    .await
+                    .map_err(crate::storage::s3_error)?,
+            ),
             key: &b.key,
             sha256: &b.sha256,
             size: b.size,
@@ -144,11 +158,18 @@ async fn publish(
     mut blob: Blob,
     bytes: Option<Bytes>,
 ) -> ApiResult<Json<Value>> {
-    let token = super::issue_token()?;
     let _guard = state.catalog.lock_write(blob.key.clone()).await;
     let existing = state.catalog.blob(&blob.sha256).map_err(catalog_failure)?;
     let fresh = existing.is_none();
-    let audio = bytes.as_ref().filter(|_| blob.kind == Kind::Audio).cloned();
+    let audio = bytes
+        .as_ref()
+        .filter(|_| {
+            blob.kind == Kind::Audio
+                && existing
+                    .as_ref()
+                    .is_none_or(|stored| !stored.key.starts_with(crate::keys::DIRECT_PREFIX))
+        })
+        .cloned();
     if let Some(stored) = existing {
         blob = stored;
     } else {
@@ -160,41 +181,49 @@ async fn publish(
         }
         state.storage.save_blob(&blob, bytes).await?;
     }
+    let key = blob.key.clone();
+    let result = commit(state, meta, blob, fresh, audio).await;
+    if fresh && result.is_err() {
+        let _ = state.storage.delete(&key).await;
+    }
+    result
+}
+
+// Caller holds the blob lock. All paths issue independent receipts and run
+// the same moderation, manifest and catalog publication steps.
+pub(super) async fn commit(
+    state: &AppState,
+    meta: Metadata,
+    blob: Blob,
+    enqueue: bool,
+    audio: Option<Bytes>,
+) -> ApiResult<Json<Value>> {
+    let token = super::issue_token()?;
     let mut item = Media::new(blob, meta);
     item.management_token_hash = Some(digest(token.as_bytes()));
     let deferred = moderation::configured(&state.config) && !state.config.moderation_sync;
-    let result = async {
-        let status = if deferred {
-            ModerationStatus::Pending
-        } else {
-            review(state, &item)
-                .await
-                .map_err(|_| api_error(StatusCode::BAD_GATEWAY, "内容审核钩子失败"))?
-        };
-        if status == ModerationStatus::Rejected {
-            return Err(api_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "媒体未通过内容审核",
-            ));
-        }
-        item.moderation_status = status;
-        state.storage.save_manifest(&item).await?;
-        if let Err(e) = state.catalog.insert(&item) {
-            let _ = state.storage.delete(&item.manifest_key()).await;
-            return Err(catalog_failure(e));
-        }
-        Ok(())
+    let status = if deferred {
+        ModerationStatus::Pending
+    } else {
+        review(state, &item)
+            .await
+            .map_err(|_| api_error(StatusCode::BAD_GATEWAY, "内容审核钩子失败"))?
+    };
+    if status == ModerationStatus::Rejected {
+        return Err(api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "媒体未通过内容审核",
+        ));
     }
-    .await;
-    if let Err(e) = result {
-        if fresh {
-            let _ = state.storage.delete(&item.blob.key).await;
-        }
-        return Err(e);
+    item.moderation_status = status;
+    state.storage.save_manifest(&item).await?;
+    if let Err(e) = state.catalog.insert(&item) {
+        let _ = state.storage.delete(&item.manifest_key()).await;
+        return Err(catalog_failure(e));
     }
     let thumbnail = match audio {
         Some(source) => state.transcode.audio_thumbnail(&item.blob, source).await,
-        None if fresh => state.transcode.enqueue_thumbnail(&item.blob),
+        None if enqueue => state.transcode.enqueue_thumbnail(&item.blob),
         None => Ok(()),
     };
     if let Err(e) = thumbnail {

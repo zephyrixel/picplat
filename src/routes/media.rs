@@ -67,7 +67,7 @@ fn view_with_job(state: &AppState, item: &Media, job: Option<&TranscodeStatus>) 
             value["variant_url"] = json!(policy.public_url(&link(format!("/v/{id}"))));
         }
         if blob.can_thumbnail() {
-            if image || job.is_some_and(TranscodeStatus::succeeded) {
+            if image || blob.preview_hash.is_some() || job.is_some_and(TranscodeStatus::succeeded) {
                 value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
             }
             if let Some(job) = job {

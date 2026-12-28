@@ -276,6 +276,7 @@ mod tests {
         let db = CatalogStore::open(":memory:").unwrap();
         let mut item = Media::new(
             Blob {
+                preview_hash: None,
                 sha256: crate::model::digest(b"x"),
                 key: "_blobs/x.png".into(),
                 size: 10,

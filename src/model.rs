@@ -80,6 +80,8 @@ impl ModerationStatus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Blob {
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_hash: Option<String>,
     pub key: String,
     pub size: i64,
     pub content_type: String,
@@ -109,7 +111,17 @@ impl Blob {
         self.kind == Kind::Image && format::decoder(&self.content_type).is_some()
     }
 
+    pub fn thumbnail_key(&self) -> String {
+        match self.preview_hash.as_deref() {
+            Some(hash) => keys::preview_key(&self.key, hash),
+            None => keys::thumbnail_key(&self.key),
+        }
+    }
+
     pub fn can_thumbnail(&self) -> bool {
+        if self.key.starts_with(keys::DIRECT_PREFIX) {
+            return self.preview_hash.is_some();
+        }
         matches!(self.kind, Kind::Video | Kind::Audio) || self.can_transform()
     }
 
@@ -136,6 +148,7 @@ impl Blob {
             Self {
                 key: keys::blob_key(&sha256, &format.extension),
                 sha256,
+                preview_hash: None,
                 size: bytes.len() as i64,
                 content_type: format.mime,
                 kind: format.kind,
@@ -231,6 +244,16 @@ impl Media {
     pub fn approved(&self) -> bool {
         self.moderation_status == ModerationStatus::Approved
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DirectSession {
+    pub blob: Blob,
+    pub meta: Metadata,
+    pub preview_size: u64,
+    pub chunk_size: u64,
+    pub checksums: Vec<String>,
+    pub remote_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

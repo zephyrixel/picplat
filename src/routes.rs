@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod community;
 pub mod delivery;
+pub mod direct;
 pub mod media;
 pub mod multipart;
 pub mod upload;
@@ -167,6 +168,7 @@ pub async fn health(State(state): State<AppState>) -> Response {
         "status": if healthy { "ok" } else { "degraded" },
         "version": env!("CARGO_PKG_VERSION"),
         "storage_configured": configured,
+        "direct_upload": configured && state.config.direct_upload,
         "storage_mode": if configured { "s3" } else { "unconfigured" },
         "storage_ready": storage_ready,
         "max_upload_bytes": state.config.max_upload_bytes,

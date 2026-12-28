@@ -27,7 +27,7 @@ use axum::{
     Router,
 };
 use config::AppConfig;
-use routes::{admin, delivery, media, multipart, upload, AppState};
+use routes::{admin, delivery, direct, media, multipart, upload, AppState};
 use std::{path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
 use tower_http::{
@@ -51,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
         .unzip();
     let config = Arc::new(config);
     let catalog = Arc::new(catalog::CatalogStore::open(&config.catalog_db_path)?);
-    let storage = storage::Storage::from_config(config.clone()).await;
+    let storage = storage::Storage::from_config(config.clone()).await?;
     let transcode = Arc::new(transcode::TranscodeQueue::new(
         catalog::JobStore::open(&config.transcode_queue_db_path)?,
         storage.clone(),
@@ -117,6 +117,9 @@ async fn maintenance(catalog: Arc<catalog::CatalogStore>, storage: storage::Stor
         if let Err(error) = multipart::cleanup(&catalog, &storage).await {
             tracing::warn!(%error, "multipart cleanup failed");
         }
+        if let Err(error) = direct::cleanup(&catalog, &storage).await {
+            tracing::warn!(%error, "direct upload cleanup failed");
+        }
         let db = catalog.clone();
         match tokio::task::spawn_blocking(move || db.maintain()).await {
             Ok(Ok(())) => {}
@@ -146,6 +149,9 @@ async fn shutdown_signal() {
 
 fn router(app_state: AppState) -> Router {
     let config = &app_state.config;
+    let upload_origin = config.upload_origin().unwrap_or_default();
+    let policy = format!("default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self' {upload_origin}")
+        .trim_end().parse::<axum::http::HeaderValue>().expect("valid CSP origin");
     let max_body =
         usize::try_from(config.largest_upload().saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
     let mut api = routes::community::router()
@@ -168,6 +174,11 @@ fn router(app_state: AppState) -> Router {
             .route("/admin/stats", get(admin::stats));
     }
     let uploads = Router::new()
+        .route(
+            "/upload/prepare",
+            post(direct::prepare).layer(DefaultBodyLimit::max(768 * 1024)),
+        )
+        .route("/upload/finalize", post(direct::finalize))
         .route("/upload/instant", post(upload::instant))
         .route("/upload/multipart", post(multipart::initiate))
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -210,7 +221,7 @@ fn router(app_state: AppState) -> Router {
             ServeDir::new(PathBuf::from("web/dist")).append_index_html_on_directories(true),
         )
         .layer(DefaultBodyLimit::max(max_body))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(policy,security_headers))
         .layer(middleware::from_fn_with_state(
             app_state.clone(),
             request_context,
@@ -287,7 +298,11 @@ async fn request_context(
     response
 }
 
-async fn security_headers(request: Request<Body>, next: Next) -> Response {
+async fn security_headers(
+    axum::extract::State(policy): axum::extract::State<axum::http::HeaderValue>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(
@@ -302,11 +317,9 @@ async fn security_headers(request: Request<Body>, next: Next) -> Response {
         header::HeaderName::from_static("permissions-policy"),
         axum::http::HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
-    headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(
-        axum::http::HeaderValue::from_static(
-            "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; connect-src 'self'",
-        ),
-    );
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(policy);
     response
 }
 

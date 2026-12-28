@@ -42,7 +42,7 @@ fn test_png() -> Vec<u8> {
     png.into_inner()
 }
 
-async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
+async fn state(mut config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = requests.clone();
     let s3 = move |request: Request<Body>| async move {
@@ -61,11 +61,19 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
                     .unwrap()
                     .split_once('-')
                     .unwrap();
+                let bytes = if path.ends_with("/source.png") {
+                    test_png()
+                } else {
+                    b"image".to_vec()
+                };
                 let part =
-                    &"image"[start.parse::<usize>().unwrap()..=end.parse::<usize>().unwrap()];
+                    bytes[start.parse::<usize>().unwrap()..=end.parse::<usize>().unwrap()].to_vec();
                 (
                     StatusCode::PARTIAL_CONTENT,
-                    [(header::CONTENT_RANGE, format!("bytes {start}-{end}/5"))],
+                    [(
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{}", bytes.len()),
+                    )],
                     part,
                 )
                     .into_response()
@@ -94,24 +102,23 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
             }
         }
     };
-    let endpoint = listen(Router::new().fallback(s3)).await;
-    let client = aws_sdk_s3::Client::from_conf(
-        aws_sdk_s3::Config::builder()
-            .behavior_version_latest()
-            .region(Region::new(config.region.clone()))
-            .credentials_provider(Credentials::new(
-                Uuid::new_v4().to_string(),
-                Uuid::new_v4().to_string(),
-                None,
-                None,
-                "loopback",
-            ))
-            .endpoint_url(endpoint)
-            .force_path_style(true)
-            .build(),
-    );
+    let endpoint = listen(Router::new().fallback(s3).layer(middleware::from_fn(
+        |request: Request<Body>, next: Next| async move {
+            let mut response = next.run(request).await;
+            response
+                .headers_mut()
+                .insert(header::ETAG, r#""test""#.parse().unwrap());
+            response.headers_mut().insert(
+                header::LAST_MODIFIED,
+                "Tue, 15 Nov 1994 12:45:26 GMT".parse().unwrap(),
+            );
+            response
+        },
+    )))
+    .await;
+    config.endpoint = Some(endpoint.clone());
     let config = Arc::new(config);
-    let storage = Storage::new(config.clone(), Some(client));
+    let storage = loopback_storage(config.clone(), endpoint);
     let catalog = Arc::new(CatalogStore::open(":memory:").unwrap());
     for (i, key) in ["a.png", "source.png", "missing.png"]
         .into_iter()
@@ -119,9 +126,14 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
     {
         let mut item = Media::new(
             Blob {
+                preview_hash: None,
                 key: key.into(),
                 sha256: model::digest(key.as_bytes()),
-                size: 5,
+                size: if key == "source.png" {
+                    test_png().len() as i64
+                } else {
+                    5
+                },
                 content_type: "image/png".into(),
                 kind: crate::model::Kind::Image,
                 duration: None,
@@ -165,6 +177,27 @@ async fn state(config: AppConfig) -> (AppState, Arc<AtomicUsize>) {
         },
         requests,
     )
+}
+
+fn loopback_storage(config: Arc<AppConfig>, endpoint: String) -> Storage {
+    let credentials =
+        aws_credential_types::provider::SharedCredentialsProvider::new(Credentials::new(
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+            None,
+            None,
+            "loopback",
+        ));
+    let client = aws_sdk_s3::Client::from_conf(
+        aws_sdk_s3::Config::builder()
+            .behavior_version_latest()
+            .region(Region::new(config.region.clone()))
+            .credentials_provider(credentials.clone())
+            .endpoint_url(endpoint)
+            .force_path_style(true)
+            .build(),
+    );
+    Storage::new(config, Some((client, credentials))).unwrap()
 }
 
 async fn send(app: &Router, request: http::request::Builder) -> Response {
@@ -226,7 +259,7 @@ async fn multipart_parts_are_body_limited_before_session_or_storage_reads() {
 #[tokio::test]
 async fn configured_but_unavailable_storage_is_degraded() {
     let (mut state, _) = state(config()).await;
-    state.storage = Storage::new(state.config.clone(), None);
+    state.storage = Storage::new(state.config.clone(), None).unwrap();
     let app = router(state);
     let response = send(&app, Request::get("/api/health")).await;
     let health = json_response(response, StatusCode::SERVICE_UNAVAILABLE).await;
@@ -970,7 +1003,7 @@ async fn audio_upload_survives_thumbnail_write_failure_and_reuses_a_successful_r
     let mut unavailable = state.clone();
     unavailable.transcode = Arc::new(transcode::TranscodeQueue::new(
         catalog::JobStore::open(":memory:").unwrap(),
-        Storage::new(state.config.clone(), None),
+        Storage::new(state.config.clone(), None).unwrap(),
         state.catalog.clone(),
         state.config.clone(),
     ));
@@ -1091,7 +1124,7 @@ async fn expired_multipart_cleanup_retries_failures_without_losing_live_sessions
     }
     store.expire_session("old");
     assert!(store.session("old").unwrap().is_none());
-    let offline = Storage::new(state.config.clone(), None);
+    let offline = Storage::new(state.config.clone(), None).unwrap();
     multipart::cleanup(store, &offline).await.unwrap();
     assert_eq!(store.expired_sessions(("", "")).unwrap().len(), 1);
     multipart::cleanup(store, &state.storage).await.unwrap();
@@ -1199,3 +1232,5 @@ async fn interaction_writes_share_peer_limits_across_targets_but_reads_stay_avai
     assert_eq!(result["comment_count"], 12);
     assert!(!result.to_string().contains("token"));
 }
+
+mod direct_upload;

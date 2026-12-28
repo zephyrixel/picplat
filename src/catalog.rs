@@ -3,6 +3,7 @@
 //! transaction or SQL type leaves this module.
 mod access;
 mod collections;
+mod direct;
 mod jobs;
 mod migration;
 mod search;
@@ -126,6 +127,7 @@ fn blob_row(row: &Row<'_>, base: usize) -> rusqlite::Result<Blob> {
     };
     Ok(Blob {
         sha256: row.get(base)?,
+        preview_hash: row.get("preview_hash")?,
         key: row.get(base + 1)?,
         size: row.get(base + 2)?,
         content_type: row.get(base + 3)?,
@@ -229,7 +231,14 @@ impl CatalogStore {
     }
 
     pub async fn lock_write(&self, key: String) -> impl Drop + '_ {
-        self.writes.lock(key).await
+        // Old server uploads and direct uploads of the same content share
+        // the lock even when their physical keys use different layouts.
+        let lock = key
+            .strip_prefix(crate::keys::BLOB_PREFIX)
+            .and_then(|tail| tail.split_once('.'))
+            .map(|(hash, _)| crate::keys::direct_key(hash))
+            .unwrap_or(key);
+        self.writes.lock(lock).await
     }
 
     fn db(&self) -> anyhow::Result<MutexGuard<'_, Connection>> {
@@ -290,8 +299,8 @@ impl CatalogStore {
         let tx = db.transaction()?;
         let b = &item.blob;
         tx.prepare_cached(
-            "INSERT INTO blobs(sha256,storage_key,size,content_type,width,height,kind,duration)
-             VALUES(unhex(?),?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",
+            "INSERT INTO blobs(sha256,storage_key,size,content_type,width,height,kind,duration,preview_hash)
+             VALUES(unhex(?),?,?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",
         )?
         .execute(params![
             b.sha256,
@@ -301,7 +310,8 @@ impl CatalogStore {
             b.width,
             b.height,
             b.kind.as_str(),
-            b.duration
+            b.duration,
+            b.preview_hash
         ])?;
         let seq = tx
             .prepare_cached(

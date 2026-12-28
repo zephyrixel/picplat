@@ -12,9 +12,11 @@
   "dependencies": {
     "@fontsource-variable/fraunces": "^6.0.1",
     "@fontsource-variable/inter": "^6.0.1",
+    "@noble/hashes": "^2.5.1",
     "@phosphor-icons/react": "^2.1.10",
     "@tanstack/react-virtual": "^3.15.4",
     "@vitejs/plugin-react": "latest",
+    "file-type": "21",
     "gsap": "^3.15.1",
     "i18next": "^27.2.17",
     "idb": "^7.1.1",

@@ -11,6 +11,7 @@ fn input<T: DeserializeOwned>(value: Value) -> T {
 fn media(db: &CatalogStore, id: &str, visibility: Visibility) -> Media {
     let mut item = Media::new(
         Blob {
+            preview_hash: None,
             sha256: digest(b"x"),
             key: "_blobs/x.jpg".into(),
             size: 10,

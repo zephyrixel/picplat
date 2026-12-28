@@ -41,7 +41,7 @@ fn v1_upgrade_preserves_identity_order_and_shared_references() {
         assert!(query(&store, "review", "").is_empty());
         assert!(query(&store, "private", "").is_empty());
         let db = store.db().unwrap();
-        assert_eq!(count(&db, "PRAGMA user_version"), 4);
+        assert_eq!(count(&db, "PRAGMA user_version"), 5);
         assert_eq!(count(&db, "PRAGMA auto_vacuum"), 2);
         assert_eq!(
             count(
@@ -230,6 +230,7 @@ fn moderation_queue_and_reports_are_bounded_and_ordered() {
     let db = CatalogStore::open(":memory:").unwrap();
     let mut item = Media::new(
         Blob {
+            preview_hash: None,
             sha256: crate::model::digest(b"moderation"),
             key: "_blobs/moderation.png".into(),
             size: 10,
@@ -390,6 +391,29 @@ fn old_access_counts_roll_up_once_and_survive_paged_pruning() {
             3
         );
     }
-    assert_eq!(count(&store.db().unwrap(), "PRAGMA user_version"), 4);
+    assert_eq!(count(&store.db().unwrap(), "PRAGMA user_version"), 5);
     assert_eq!(count(&store.db().unwrap(), "SELECT count(*) FROM sqlite_schema WHERE name IN ('image_access','access_total','transcode_jobs')"), 0);
+}
+
+#[test]
+fn upgrading_v4_adds_direct_tickets_without_rebuilding_media() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("schema.sql")).unwrap();
+    db.execute_batch(include_str!("community.sql")).unwrap();
+    db.execute_batch("PRAGMA user_version=4;
+       INSERT INTO blobs(sha256,storage_key,size,content_type) VALUES(zeroblob(32),'_blobs/example.png',12,'image/png');
+       INSERT INTO media(id,blob_id,display_name,created_at,like_count) VALUES('before',1,'a.png','2026-12-10',7);").unwrap();
+    migration::upgrade(&mut db).unwrap();
+    migration::upgrade(&mut db).unwrap();
+    let item = db
+        .query_row(
+            "SELECT * FROM media_details WHERE id='before'",
+            [],
+            media_row,
+        )
+        .unwrap();
+    assert_eq!(item.counts.like_count, 7);
+    assert!(item.blob.preview_hash.is_none());
+    assert_eq!(count(&db, "SELECT count(*) FROM direct_uploads"), 0);
+    assert_eq!(count(&db, "PRAGMA user_version"), 5);
 }

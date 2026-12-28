@@ -67,3 +67,8 @@ export function catalogInfo(catalog: string) {
     hasLegacyTable: !!db.prepare("SELECT name FROM sqlite_schema WHERE name='legacy_media'").get(),
   }
 }
+
+export function expireDirectTickets(catalog: string) {
+  using db = new DatabaseSync(catalog)
+  db.exec('UPDATE direct_uploads SET expires=0')
+}

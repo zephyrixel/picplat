@@ -8,6 +8,16 @@ use sha2::Digest;
 pub const MEDIA_PREFIX: &str = "_media/";
 pub const INITIALIZED: &str = "_media/.initialized";
 pub const BLOB_PREFIX: &str = "_blobs/";
+pub const DIRECT_PREFIX: &str = "blobs/";
+
+pub fn direct_key(hash: &str) -> String {
+    format!("{DIRECT_PREFIX}{hash}")
+}
+
+pub fn is_blob(key: &str) -> bool {
+    key.starts_with(BLOB_PREFIX) || key.starts_with(DIRECT_PREFIX)
+}
+
 const STAGING_PREFIX: &str = "_staging/";
 const INDEX_PREFIX: &str = "_index/";
 const THUMBNAIL_PREFIX: &str = "_thumbs/";
@@ -30,6 +40,7 @@ pub fn is_legacy_object(key: &str) -> bool {
         && ![
             MEDIA_PREFIX,
             BLOB_PREFIX,
+            DIRECT_PREFIX,
             STAGING_PREFIX,
             INDEX_PREFIX,
             THUMBNAIL_PREFIX,
@@ -41,6 +52,14 @@ pub fn is_legacy_object(key: &str) -> bool {
 
 pub fn staging_key(id: &str) -> String {
     format!("{STAGING_PREFIX}{id}")
+}
+
+pub fn preview_prefix(key: &str) -> String {
+    format!("{THUMBNAIL_PREFIX}{key}/")
+}
+
+pub fn preview_key(key: &str, hash: &str) -> String {
+    format!("{}{hash}.webp", preview_prefix(key))
 }
 
 pub fn thumbnail_key(key: &str) -> String {

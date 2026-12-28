@@ -71,15 +71,26 @@ export const test = base.extend<{ mode: Mode; site: Site; legacy: boolean; setti
         // Its fixture API has no versioning option, so configure the backing test store.
         const store = (
           s3 as S3TestServer & {
-            store: { putBucketConfig(bucket: string, name: string, value: string): Promise<void> }
+            store: { putBucketConfig(bucket: string, name: string, value: unknown): Promise<void> }
           }
         ).store
         await store.putBucketConfig(bucket, 'versioning', 'Enabled')
+        await store.putBucketConfig(bucket, 'cors', {
+          rules: [{
+            allowedOrigins: ['*'],
+            allowedMethods: ['PUT'],
+            allowedHeaders: ['content-type', 'if-none-match', 'x-amz-checksum-sha256'],
+            exposeHeaders: ['ETag'],
+            maxAgeSeconds: 300,
+          }],
+        })
         if (legacy) await legacyCatalog(catalog, s3)
       }
       const port = await getPort({ host })
       const origin = `http://${host}:${port}`
       const env = {
+        // Existing suites exercise the compatibility transport explicitly.
+        S3_DIRECT_UPLOAD: 'false',
         HOST: host,
         PORT: String(port),
         HOME: cwd,

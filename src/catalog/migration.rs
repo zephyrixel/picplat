@@ -47,7 +47,7 @@ fn stage_legacy(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 pub(super) fn upgrade(db: &mut Connection) -> Result<()> {
     let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
@@ -63,7 +63,10 @@ pub(super) fn upgrade(db: &mut Connection) -> Result<()> {
     if version < 3 {
         upgrade_to_v3(&tx, version)?;
     }
-    tx.execute_batch(include_str!("community.sql"))?;
+    if version < 4 {
+        tx.execute_batch(include_str!("community.sql"))?;
+    }
+    tx.execute_batch(include_str!("direct.sql"))?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())

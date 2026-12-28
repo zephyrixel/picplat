@@ -109,21 +109,20 @@ impl TranscodeQueue {
             if !av::has_ffmpeg().await {
                 return self.forget(&job.source_key);
             }
-            let stream = self
+            let url = self
                 .storage
-                .stream(&blob.key)
+                .presign_get(&blob.key)
                 .await
                 .map_err(|_| anyhow::anyhow!("读取视频失败"))?;
-            av::cover(stream, self.config.thumbnail_max_dimension).await?
+            av::cover(&url, self.config.thumbnail_max_dimension).await?
         } else if blob.can_transform() {
-            let source = self
+            let image = self
                 .storage
-                .get_object(&blob.key)
+                .decode_image(&blob)
                 .await
                 .map_err(|_| anyhow::anyhow!("读取原图失败"))?;
             let config = self.config.clone();
             tokio::task::spawn_blocking(move || {
-                let image = image::load_from_memory(&source).context("原图不是可处理的图片")?;
                 let image = config.watermark.apply_variant(image)?;
                 encode_thumbnail(&image, config.thumbnail_max_dimension).context("生成缩略图失败")
             })

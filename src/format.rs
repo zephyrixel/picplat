@@ -44,7 +44,16 @@ pub fn decode(
     max_side: u32,
     max_alloc: u64,
 ) -> image::ImageResult<DynamicImage> {
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    decode_reader(Cursor::new(bytes), format, max_side, max_alloc)
+}
+
+pub fn decode_reader(
+    input: impl std::io::BufRead + std::io::Seek,
+    format: ImageFormat,
+    max_side: u32,
+    max_alloc: u64,
+) -> image::ImageResult<DynamicImage> {
+    let mut reader = ImageReader::with_format(input, format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(max_alloc);
     limits.max_image_width = Some(max_side);

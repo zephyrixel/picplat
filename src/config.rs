@@ -22,6 +22,8 @@ pub struct AppConfig {
     pub bucket: Option<String>,
     pub region: String,
     pub endpoint: Option<String>,
+    pub direct_upload: bool,
+    pub direct_quota_bytes: u64,
     pub links: LinkPolicy,
     pub stats_db_path: Option<String>,
     pub catalog_db_path: String,
@@ -82,6 +84,8 @@ impl AppConfig {
             bucket: non_empty("S3_BUCKET"),
             region: env_or("S3_REGION", "us-east-1"),
             endpoint: non_empty("S3_ENDPOINT"),
+            direct_upload: parse(get("S3_DIRECT_UPLOAD")).unwrap_or(true),
+            direct_quota_bytes: parse(get("DIRECT_UPLOAD_QUOTA_BYTES")).unwrap_or(2048 * MIB),
             links: LinkPolicy {
                 public_base_url,
                 signing,
@@ -147,6 +151,27 @@ impl AppConfig {
         self.max_upload_bytes
             .max(self.max_video_upload_bytes)
             .max(self.max_audio_upload_bytes)
+    }
+
+    pub fn upload_origin(&self) -> Option<String> {
+        if !self.direct_upload {
+            return None;
+        }
+        let bucket = self.bucket.as_ref()?;
+        let url = self.endpoint.clone().unwrap_or_else(|| {
+            let host = if bucket.contains('.') {
+                String::new()
+            } else {
+                format!("{bucket}.")
+            };
+            let suffix = if self.region.starts_with("cn-") {
+                "amazonaws.com.cn"
+            } else {
+                "amazonaws.com"
+            };
+            format!("https://{host}s3.{}.{suffix}", self.region)
+        });
+        Some(url::Url::parse(&url).ok()?.origin().ascii_serialization())
     }
 
     pub fn storage_configured(&self) -> bool {

@@ -52,18 +52,14 @@ export async function report(id: string, reason: string, kind: 'media' | 'commen
   })
 }
 
-type UploadPolicy = {
+export type UploadPolicy = {
+  direct_upload?: boolean
+  multipart_chunk_bytes?: number
+  thumbnail_max_dimension?: number
   multipart_threshold_bytes: number
   max_upload_bytes: number
   max_video_upload_bytes: number
   max_audio_upload_bytes: number
-}
-
-const FALLBACK_POLICY: UploadPolicy = {
-  multipart_threshold_bytes: 8 * 1024 * 1024,
-  max_upload_bytes: 10 * 1024 * 1024,
-  max_video_upload_bytes: 256 * 1024 * 1024,
-  max_audio_upload_bytes: 64 * 1024 * 1024,
 }
 
 let uploadPolicy: Promise<UploadPolicy> | undefined
@@ -84,8 +80,15 @@ function validPolicy(value: unknown): value is UploadPolicy {
 function loadUploadPolicy() {
   if (!uploadPolicy) {
     uploadPolicy = requestJson<UploadPolicy>('/api/health')
-      .then((value) => (validPolicy(value) ? value : FALLBACK_POLICY))
-      .catch(() => FALLBACK_POLICY)
+      .then((value) => {
+        if (!validPolicy(value)) throw new ApiError('invalidResponse')
+        return value
+      })
+      .catch((error) => {
+        // A failed policy request must not silently switch the data path.
+        uploadPolicy = undefined
+        throw error
+      })
   }
   return uploadPolicy
 }
@@ -97,6 +100,10 @@ export async function uploadFile(
   signal?: AbortSignal,
 ): Promise<UploadReceipt> {
   const policy = await loadUploadPolicy()
+  if (policy.direct_upload) {
+    const { directUpload } = await import('./lib/directUpload')
+    return directUpload(file, options, policy, onProgress, signal)
+  }
   const kind = fileKind(file)
   const max =
     kind === 'video'
