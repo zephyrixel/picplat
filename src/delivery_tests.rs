@@ -190,6 +190,7 @@ async fn delivery_is_bound_to_the_catalog_and_uses_the_display_name() {
     for path in [
         "/i/a.png",
         "/v/a.png",
+        &format!("/i/{id}?thumbnail=1"),
         "/i/a.png?w=50",
         "/v/a.png?exp=0",
         &format!("/i/{id}.png"),
@@ -202,7 +203,7 @@ async fn delivery_is_bound_to_the_catalog_and_uses_the_display_name() {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()[header::CACHE_CONTROL],
-            "public, no-cache"
+            "public, max-age=31536000, immutable"
         );
         assert!(!response.headers().contains_key(header::LOCATION));
         assert_eq!(
@@ -420,10 +421,12 @@ async fn referer_only_serves_cached_and_new_variants_without_extra_reads() {
     assert_eq!(send(&app, denied).await.status(), StatusCode::FORBIDDEN);
     let hit = send(&app, Request::get("/v/source.png")).await;
     assert_eq!(hit.status(), StatusCode::OK);
+    assert_eq!(hit.headers()[header::CACHE_CONTROL], "private, no-store");
     assert_eq!(seen.load(Ordering::SeqCst), 1);
 
     let miss = send(&app, Request::get("/v/source.png?w=1")).await;
     assert_eq!(miss.status(), StatusCode::OK);
+    assert_eq!(miss.headers()[header::CACHE_CONTROL], "private, no-store");
     assert_eq!(miss.headers()[header::CONTENT_TYPE], "image/webp");
     let bytes = miss.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 1);

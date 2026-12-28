@@ -122,9 +122,10 @@ async fn deliver(
         HeaderValue::from_str(&format!("{disposition}; filename*=UTF-8''{name}"))
             .expect("percent-encoded filename"),
     );
+    // image_access overrides this with private, no-store for protected links.
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, no-cache"),
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
     );
     if let Some(stats) = state
         .stats

@@ -4,7 +4,7 @@ Picplat 是一个无需注册的公共图床。Rust / Axum 提供 API 和图片�
 
 **默认上传为 `unlisted`。** 持有链接或 media ID 的人可以查看原图、变体和元数据。选择 `public` 后，审核通过的图片才会进入公共图库、文件名搜索和标签搜索。改回 `unlisted` 不会撤回已分享的链接。请勿上传敏感内容。
 
-每次上传只返回一次管理令牌。浏览器默认将成功回执保存在同源 `localStorage` 的 `picplat-media:<id>` 中，包含图片信息、链接和管理令牌。浏览器清理站点数据或切换设备后无法找回令牌。请单独备份重要回执。上传者可以改名、改标签和切换公开状态，**不能删除已发布的图片**。
+每次上传只返回一次管理令牌。浏览器默认将上传回执保存在同源 IndexedDB 的 `receipts` 对象存储中，包含图片信息、链接和管理令牌。请在清理站点数据或更换设备前导出重要回执，之后可导入备份恢复管理权限。上传者可以改名、改标签和切换公开状态，**不能删除已发布的图片**。
 
 ## 启动
 
@@ -42,7 +42,7 @@ cargo run --locked
 
 ## API
 
-以下路径相对于应用根地址。JSON 请求发送 `Content-Type: application/json`。API 响应禁止缓存，管理令牌只经请求头传递。
+以下路径相对于应用根地址。JSON 请求发送 `Content-Type: application/json`。`/api/` 下的响应禁止缓存，管理令牌只经请求头传递。
 
 ### 上传和管理
 
@@ -88,7 +88,7 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 | `PATCH /api/media/{id}` | 传 `X-Management-Token`，可分别修改 `display_name`、`visibility`、`tags`。空数组清空标签。令牌缺失或错误返回 403。 |
 | `POST /api/upload/instant` | 凭原图 `X-Management-Token`，传 `{"source_id":"…","display_name":"副本.jpg"}` 及可选可见性、标签。复用原图字节，签发独立回执。服务不提供按摘要探测隐藏图片的接口。 |
 | `POST /api/media/{id}/report` | 传 `{"reason":"举报理由"}`，长度 1–1000 字符。返回 201，仅记录，图片状态不变。 |
-| `DELETE /api/admin/media/{id}` | 仅站长可下架。成功返回 204，链接已失效但对象回收待重试时返回 202。 |
+| `DELETE /api/admin/media/{id}` | 仅站长可下架。成功返回 204，源站链接已失效但对象回收待重试时返回 202。 |
 
 ### 分片续传
 
@@ -97,14 +97,21 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 3. `POST /api/upload/multipart/{upload_id}/complete` 传 `{"parts":[{"part_number":1,"etag":"…"}]}` 或 `{}` 使用服务端完整列表。S3 在私有临时键合并，校验后进入统一上传流程，客户端摘要不会用作 blob ID。
 4. `DELETE /api/upload/multipart/{upload_id}` 仅中止尚未完成的会话。请像保护临时凭据一样保护会话 ID。
 
-### 交付、审核和运维
+### 图片交付与 CDN 缓存
 
 - `/i/{id}` 和 `/i/{id}.jpg` 直接返回图片字节，`?download=1` 触发下载，`Content-Disposition` 使用当前显示名和 RFC 5987 UTF-8 编码。`?thumbnail=1` 获取缩略图。`/v/{id}?w=1200&h=900&q=82&f=webp` 按比例缩小，支持 WebP、JPEG、PNG，宽高参数各为 1–4096，质量为 1–100。直链也接受变体参数。
-- `PUBLIC_BASE_URL` 可设为转发到应用的独立域名。默认链接长期有效。可选 `LINK_SIGNING_KEY` 至少 32 字节，应用自动签发精确匹配路径和查询串的限时链接。过期后凭 ID 重新取元数据，签名仅用于控制链接寿命。可选 `REFERER_ALLOWLIST` 支持 `example.org,*.example.org`。受保护响应禁止缓存，普通图片要求重新验证。
+- 默认链接长期有效。可选 `LINK_SIGNING_KEY` 至少 32 字节，应用自动签发精确匹配路径和查询串的限时链接。过期后凭 ID 重新取元数据，签名仅用于控制链接寿命。防盗链白名单 `REFERER_ALLOWLIST` 支持 `example.org,*.example.org`。
+- **私有 S3 桶不影响 CDN 缓存。** 将 `PUBLIC_BASE_URL` 设为 CDN 域名（含协议），让 CDN 回源到 Picplat，保留路径和查询串，并遵循应用的 `Cache-Control`。缓存未命中时，Picplat 用服务端凭据读取私有桶，桶无需开放匿名访问。
+- `/i/` 和 `/v/` 的成功响应（含缩略图和下载）默认返回 `Cache-Control: public, max-age=31536000, immutable`，浏览器和 CDN 可缓存一年。仅当启用签名链接或 Referer 白名单时，统一返回 `Cache-Control: private, no-store`。
+- **要在下架后及时清除 CDN 副本，请配置 purge 钩子 `CDN_PURGE_URL`。** 未配置或清除失败时，CDN 可能继续提供图片直到缓存过期。启用签名或防盗链时，也应清除 CDN 中已有的公开副本。
+- 清除 CDN 缓存无法撤回浏览器已缓存的副本。图片改名后，浏览器仍可能从缓存的 `Content-Disposition` 中读到旧的下载文件名。
+- `CDN_PURGE_URL` 在发布、编辑、审核结果变更和下架后接收异步 `upsert` / `delete` 事件，含 `key`（media ID 或旧链接别名）、`urls` 和 `prefixes`。适配器应一并清理扩展名和查询串版本。可选 Bearer 凭据及请求方法见 `.env.example`。刷新失败记录警告。
+
+### 审核和运维
+
 - `MAX_UPLOAD_BYTES` 默认 10 MiB，分片阈值和块大小默认 8 MiB。`RATE_LIMIT_UPLOAD_PER_MINUTE` 和 `RATE_LIMIT_API_PER_MINUTE` 对连接来源 IP 分别限速，默认每分钟 30 次上传请求（含分片）和 120 次其他业务请求。设 0 可关闭对应限制。超限返回 429。服务不信任任意转发头，代理后所有连接可能共享代理 IP，请在可信入口同步限制真实客户端及变体流量。
 - `MODERATION_WEBHOOK_URL` 接收 `event=upload`、blob 存储键 `key`、`sha256`、`size`、`content_type`、`width`、`height`。返回 JSON `status` 为 `approved`、`pending` 或 `rejected`。异步默认待审，失败保持待审。同步模式 `MODERATION_SYNC=true` 拒绝返回 422，钩子异常返回 502。未通过审核的图片不能进入图库或经直链读取。
 - 设置随机 `ADMIN_TOKEN` 才会注册站长接口，请求头为 `X-Admin-Token`。可在 catalog 执行 `SELECT media_id,reason,created_at FROM reports ORDER BY id DESC;` 查看举报。启用 `ACCESS_STATS_ENABLED` 后，站长可用 `GET /api/admin/stats` 或 `?id=…` 查看成功的原图和变体 GET 次数。缩略图和 HEAD 不计入。
-- `CDN_PURGE_URL` 在发布、编辑、审核结果变更和下架后接收异步 `upsert` / `delete` 事件，含 `key`（media ID 或旧链接别名）、`urls` 和 `prefixes`。适配器应一并清理扩展名和查询串版本。可选 Bearer 凭据及请求方法见 `.env.example`。刷新失败记录警告。
 - `THUMBNAIL_MAX_DIMENSION` 控制缩略图长边，默认 640。`WATERMARK_SCOPE` 可设为 `off`、`direct`、`variants` 或 `both`，文字水印需提供可读字体文件。变更水印后清理相关衍生缓存。
 - `GET /api/health` 提供 S3 就绪状态、上传限制和处理配置。`/metrics` 暴露 Prometheus 请求量和延迟，按路由模板聚合。生产环境建议仅向监控系统开放。响应有 `X-Request-ID`，日志为 JSON。
 
