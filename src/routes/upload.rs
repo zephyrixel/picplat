@@ -154,6 +154,7 @@ async fn publish(
     let _guard = state.catalog.writes.lock(blob.key.clone()).await;
     let existing = state.catalog.blob(&blob.sha256).map_err(catalog_failure)?;
     let fresh = existing.is_none();
+    let audio = bytes.as_ref().filter(|_| blob.kind == Kind::Audio).cloned();
     if let Some(stored) = existing {
         blob = stored;
     } else {
@@ -197,10 +198,13 @@ async fn publish(
         }
         return Err(e);
     }
-    if fresh {
-        if let Err(e) = state.transcode.enqueue_thumbnail(&item.blob) {
-            warn!(%e, "thumbnail enqueue failed");
-        }
+    let thumbnail = match audio {
+        Some(source) => state.transcode.audio_thumbnail(&item.blob, source).await,
+        None if fresh => state.transcode.enqueue_thumbnail(&item.blob),
+        None => Ok(()),
+    };
+    if let Err(e) = thumbnail {
+        warn!(%e, "thumbnail unavailable");
     }
     state.invalidate(&item, Change::Upsert);
     let response = json!({"media":media::view(state,&item),"management_token":token});

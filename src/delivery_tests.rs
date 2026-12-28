@@ -724,6 +724,41 @@ async fn sniffing_ignores_declared_png_and_rejects_spoofed_media_before_storage(
 }
 
 #[tokio::test]
+async fn audio_upload_survives_thumbnail_write_failure_and_reuses_a_successful_retry() {
+    let (state, seen) = state(config()).await;
+    let mut unavailable = state.clone();
+    unavailable.transcode = Arc::new(
+        transcode::TranscodeQueue::open(
+            ":memory:",
+            Storage {
+                client: None,
+                ..state.storage.clone()
+            },
+            state.config.clone(),
+            state.catalog.clone(),
+        )
+        .unwrap(),
+    );
+    let upload = || form_upload(include_bytes!("testdata/covered.flac"));
+    let receipt = json_body(router(unavailable).oneshot(upload()).await.unwrap()).await;
+    assert_eq!(receipt["media"]["kind"], "audio");
+    assert!(receipt["media"].get("thumbnail_url").is_none());
+    assert_eq!(seen.load(Ordering::SeqCst), 2); // original and manifest
+
+    let app = router(state);
+    for requests in [4, 5] {
+        // two new manifests, one shared thumbnail
+        let receipt = json_body(app.clone().oneshot(upload()).await.unwrap()).await;
+        let media = &receipt["media"];
+        assert_eq!(media["transcode_status"]["status"], "succeeded");
+        assert!(media.get("variant_url").is_none());
+        let id = media["id"].as_str().unwrap();
+        assert_eq!(media["thumbnail_url"], format!("/i/{id}?thumbnail=1"));
+        assert_eq!(seen.load(Ordering::SeqCst), requests);
+    }
+}
+
+#[tokio::test]
 async fn only_decodable_images_can_use_variants_and_watermarks() {
     let mut c = config();
     c.watermark_scope = "both".into();

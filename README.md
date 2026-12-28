@@ -1,6 +1,6 @@
 # Picplat
 
-Picplat 是一个无需注册的公共图床。Rust / Axum 提供 API 和图片交付，SQLite 保存目录，私有 S3 兼容桶保存图片和恢复清单。React 页面支持拖放、粘贴、多文件排队、断点续传、中英切换和离线应用壳。
+Picplat 是一个无需注册的公共图床，也支持上传音频和视频。Rust / Axum 提供 API 和媒体交付，SQLite 保存目录，私有 S3 兼容桶保存媒体文件和恢复清单。React 页面支持拖放、粘贴、多文件排队、断点续传、中英切换和离线应用壳。
 
 **默认上传为 `unlisted`。** 持有链接或 media ID 的人可以查看原图、变体和元数据。选择 `public` 后，审核通过的图片才会进入公共图库、文件名搜索和标签搜索。改回 `unlisted` 不会撤回已分享的链接。请勿上传敏感内容。
 
@@ -39,6 +39,25 @@ cargo run --locked
 上传先校验单文件上限，按实际内容识别 JPEG、PNG、WebP 和 GIF。使用 `img-parts` 在容器层剥离 JPEG、PNG、WebP 的 EXIF，再解码验证、计算摘要和大小。GIF 保留动画。EXIF 清理不覆盖所有自定义元数据，也不保证自动纠正拍摄方向。单边解码上限为 16384，解码器内存预算为 128 MiB。
 
 同一内容的并发上传按 blob 串行写入，不同内容独立处理。相同字节只写一份 blob，每次都生成独立 media、链接和令牌。每次发布都执行配置的审核流程。下架在 SQLite 事务中检查对该 blob 的剩余引用，最后一个引用消失时回收原图、缩略图和所有变体。S3 清理失败时保留零引用行，重启后重试。
+
+### 音频内嵌封面
+
+普通上传和分片上传完成时，服务端优先选取标为正面的内嵌图片，未标明正面时尝试第一张图片。支持的来源如下。
+
+| 音频格式 | 封面来源 |
+| --- | --- |
+| MP3 | ID3v2 的 `APIC` |
+| FLAC | `PICTURE` 元数据块 |
+| M4A、纯音频 MP4 | iTunes `covr` |
+| Ogg Vorbis、Opus | `METADATA_BLOCK_PICTURE` |
+| WAV、AIFF | 文件内 ID3v2 的 `APIC` |
+| WMA | FFmpeg 能识别为附图的 `WM/Picture` |
+
+除 WMA 外，上述标签由 Lofty 读取。Docker 镜像已包含 FFmpeg 和 ffprobe。自行部署时缺少 FFmpeg 会跳过 WMA 封面，缺少 ffprobe 会省略时长徽标。
+
+封面只接受实际可解码的 JPEG、PNG 和 WebP，最大 8 MiB，每边最多 4096 像素，服务端解码内存预算为 64 MiB。SVG 和外链图片不会展示。原音频保持不变，内嵌标签仍随原文件下载。封面按 `THUMBNAIL_MAX_DIMENSION` 生成 WebP，与视频共用 `_thumbs/`。上传回执、列表和详情通过 `thumbnail_url` 提供 `/i/{id}?thumbnail=1`，相同内容的秒传复用已生成的缩略图。
+
+没有可用封面或处理失败时，音频照常上传，API 省略 `thumbnail_url`。图库、“我的上传”和播放器显示音乐图标。上传队列在浏览器本地尝试预览，不影响上传。升级后不会批量扫描旧文件，重新上传同一音频可补生成封面，旧回执可在“我的上传”中刷新。
 
 ## API
 
@@ -97,9 +116,9 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 3. `POST /api/upload/multipart/{upload_id}/complete` 传 `{"parts":[{"part_number":1,"etag":"…"}]}` 或 `{}` 使用服务端完整列表。S3 在私有临时键合并，校验后进入统一上传流程，客户端摘要不会用作 blob ID。
 4. `DELETE /api/upload/multipart/{upload_id}` 仅中止尚未完成的会话。请像保护临时凭据一样保护会话 ID。
 
-### 图片交付与 CDN 缓存
+### 媒体交付与 CDN 缓存
 
-- `/i/{id}` 和 `/i/{id}.jpg` 直接返回图片字节，`?download=1` 触发下载，`Content-Disposition` 使用当前显示名和 RFC 5987 UTF-8 编码。`?thumbnail=1` 获取缩略图。`/v/{id}?w=1200&h=900&q=82&f=webp` 按比例缩小，支持 WebP、JPEG、PNG，宽高参数各为 1–4096，质量为 1–100。直链也接受变体参数。
+- `/i/{id}` 和 `/i/{id}.jpg` 直接返回媒体内容，`?download=1` 触发下载，`Content-Disposition` 使用当前显示名和 RFC 5987 UTF-8 编码。`?thumbnail=1` 获取缩略图。`/v/{id}?w=1200&h=900&q=82&f=webp` 按比例缩小，支持 WebP、JPEG、PNG，宽高参数各为 1–4096，质量为 1–100。直链也接受变体参数。
 - 默认链接长期有效。可选 `LINK_SIGNING_KEY` 至少 32 字节，应用自动签发精确匹配路径和查询串的限时链接。过期后凭 ID 重新取元数据，签名仅用于控制链接寿命。防盗链白名单 `REFERER_ALLOWLIST` 支持 `example.org,*.example.org`。
 - **私有 S3 桶不影响 CDN 缓存。** 将 `PUBLIC_BASE_URL` 设为 CDN 域名（含协议），让 CDN 回源到 Picplat，保留路径和查询串，并遵循应用的 `Cache-Control`。缓存未命中时，Picplat 用服务端凭据读取私有桶，桶无需开放匿名访问。
 - `/i/` 和 `/v/` 的成功响应（含缩略图和下载）默认返回 `Cache-Control: public, max-age=31536000, immutable`，浏览器和 CDN 可缓存一年。仅当启用签名链接或 Referer 白名单时，统一返回 `Cache-Control: private, no-store`。
@@ -109,7 +128,7 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 
 ### 审核和运维
 
-- `MAX_UPLOAD_BYTES` 默认 10 MiB，分片阈值和块大小默认 8 MiB。`RATE_LIMIT_UPLOAD_PER_MINUTE` 和 `RATE_LIMIT_API_PER_MINUTE` 对连接来源 IP 分别限速，默认每分钟 30 次上传请求（含分片）和 120 次其他业务请求。设 0 可关闭对应限制。超限返回 429。服务不信任任意转发头，代理后所有连接可能共享代理 IP，请在可信入口同步限制真实客户端及变体流量。
+- 图片上限 `MAX_UPLOAD_BYTES` 默认 10 MiB，音频上限 `MAX_AUDIO_UPLOAD_BYTES` 默认 64 MiB，视频上限 `MAX_VIDEO_UPLOAD_BYTES` 默认 256 MiB，分片阈值和块大小默认 8 MiB。`RATE_LIMIT_UPLOAD_PER_MINUTE` 和 `RATE_LIMIT_API_PER_MINUTE` 对连接来源 IP 分别限速，默认每分钟 30 次上传请求（含分片）和 120 次其他业务请求。设 0 可关闭对应限制。超限返回 429。服务不信任任意转发头，代理后所有连接可能共享代理 IP，请在可信入口同步限制真实客户端及变体流量。
 - `MODERATION_WEBHOOK_URL` 接收 `event=upload`、blob 存储键 `key`、`sha256`、`size`、`content_type`、`width`、`height`。返回 JSON `status` 为 `approved`、`pending` 或 `rejected`。异步默认待审，失败保持待审。同步模式 `MODERATION_SYNC=true` 拒绝返回 422，钩子异常返回 502。未通过审核的图片不能进入图库或经直链读取。
 - 设置随机 `ADMIN_TOKEN` 才会注册站长接口，请求头为 `X-Admin-Token`。可在 catalog 执行 `SELECT media_id,reason,created_at FROM reports ORDER BY id DESC;` 查看举报。启用 `ACCESS_STATS_ENABLED` 后，站长可用 `GET /api/admin/stats` 或 `?id=…` 查看成功的原图和变体 GET 次数。缩略图和 HEAD 不计入。
 - `THUMBNAIL_MAX_DIMENSION` 控制缩略图长边，默认 640。`WATERMARK_SCOPE` 可设为 `off`、`direct`、`variants` 或 `both`，文字水印需提供可读字体文件。变更水印后清理相关衍生缓存。

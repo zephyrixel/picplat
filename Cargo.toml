@@ -24,6 +24,7 @@ image-webp = "0.2.5"
 imageproc = "0.25"
 img-parts = "0.4"
 keyed-lock = { version = "0.2", default-features = false, features = ["async"] }
+lofty = { version = "0.26", default-features = false }
 percent-encoding = "2"
 prometheus = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

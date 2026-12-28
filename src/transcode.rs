@@ -7,6 +7,7 @@ use crate::{
 };
 use ab_glyph::{FontArc, PxScale};
 use anyhow::Context;
+use axum::body::Bytes;
 use image::{imageops, DynamicImage, GenericImageView, Rgba};
 use imageproc::drawing::draw_text_mut;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -100,19 +101,37 @@ impl TranscodeQueue {
         if !blob.can_thumbnail() {
             return Ok(());
         }
-        let source_key = &blob.key;
+        self.record_thumbnail(&blob.key, "pending")?;
+        self.notify.notify_one();
+        Ok(())
+    }
+
+    // The upload receipt is also the local library entry. Use the bytes already
+    // in memory and publish a URL only after the optional thumbnail is stored.
+    pub async fn audio_thumbnail(&self, blob: &Blob, source: Bytes) -> anyhow::Result<()> {
+        if self.status_for(&blob.key)?.is_some() {
+            return Ok(());
+        }
+        let Some(image) = av::audio_cover(&blob.content_type, source).await? else {
+            return Ok(());
+        };
+        let max = self.config.thumbnail_max_dimension;
+        let bytes = tokio::task::spawn_blocking(move || encode_thumbnail(&image, max)).await??;
+        self.store_thumbnail(&blob.key, bytes).await?;
+        self.record_thumbnail(&blob.key, "succeeded")
+    }
+
+    fn record_thumbnail(&self, source_key: &str, status: &str) -> anyhow::Result<()> {
         let connection = self
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("transcode queue lock poisoned"))?;
         connection.execute(
-            "INSERT INTO transcode_jobs(source_key,kind,max_attempts)
-             VALUES(?1,'thumbnail',?2)
+            "INSERT INTO transcode_jobs(source_key,kind,max_attempts,status)
+             VALUES(?1,'thumbnail',?2,?3)
              ON CONFLICT(source_key,kind) WHERE status IN ('pending','running') DO NOTHING",
-            params![source_key, self.config.transcode_max_retries.max(1)],
+            params![source_key, self.config.transcode_max_retries.max(1), status],
         )?;
-        drop(connection);
-        self.notify.notify_one();
         Ok(())
     }
 
@@ -235,8 +254,12 @@ impl TranscodeQueue {
         } else {
             return self.forget(&job.source_key);
         };
+        self.store_thumbnail(&job.source_key, bytes).await
+    }
+
+    async fn store_thumbnail(&self, source_key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
         self.storage
-            .put(&thumbnail_key(&job.source_key), bytes, "image/webp", None)
+            .put(&thumbnail_key(source_key), bytes, "image/webp", None)
             .await
             .map_err(|_| anyhow::anyhow!("写入缩略图失败"))?;
         Ok(())

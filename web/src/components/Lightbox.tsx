@@ -1,5 +1,4 @@
 import { DownloadSimpleIcon } from '@phosphor-icons/react/DownloadSimple'
-import { MusicNotesIcon } from '@phosphor-icons/react/MusicNotes'
 import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle'
 import { XIcon } from '@phosphor-icons/react/X'
 import { useTranslation } from 'react-i18next'
@@ -8,6 +7,7 @@ import type { MediaItem } from '../types'
 import { formatBytes, formatDate, formatDuration, previewLink } from '../utils'
 import { ReportForm } from './ReportForm'
 import { CopyMenu } from './CopyMenu'
+import { AudioCover } from './Thumbnail'
 
 function stopOnUnmount(player: HTMLMediaElement | null) {
   if (!player) return
@@ -22,14 +22,13 @@ function MediaPreview({ item }: { item: MediaItem }) {
   const { t } = useTranslation()
   const [failed, setFailed] = useState(false)
   const source = { src: previewLink(item), onError: () => setFailed(true) }
-  if (failed) {
-    return (
-      <p role="status" className="preview-message">
-        <WarningCircleIcon size={32} weight="duotone" />
-        {t(item.kind === 'image' ? 'media.noPreview' : 'media.cannotPlay')}
-      </p>
-    )
-  }
+  const error = failed && (
+    <p role="status" className="preview-message">
+      <WarningCircleIcon size={32} weight="duotone" />
+      {t(item.kind === 'image' ? 'media.noPreview' : 'media.cannotPlay')}
+    </p>
+  )
+  if (error && item.kind !== 'audio') return error
   if (item.kind === 'image') return <img {...source} alt={item.display_name} decoding="async" />
   const player = { ...source, ref: stopOnUnmount, controls: true, preload: 'metadata', 'aria-label': item.display_name }
   if (item.kind === 'video') {
@@ -47,8 +46,8 @@ function MediaPreview({ item }: { item: MediaItem }) {
   }
   return (
     <div className="audio-preview">
-      <MusicNotesIcon size={56} weight="duotone" />
-      <audio {...player} />
+      <AudioCover src={item.thumbnail_url} />
+      {error || <audio {...player} />}
     </div>
   )
 }

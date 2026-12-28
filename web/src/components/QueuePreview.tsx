@@ -13,18 +13,19 @@ export function QueuePreview({ file, kind, done }: { file: File; kind: MediaKind
   const Icon = icons[kind]
   const [frame, setFrame] = useState<string>()
   useEffect(() => {
-    if (kind !== 'video' || !('VideoDecoder' in window)) return
+    setFrame(undefined)
+    if (kind === 'image' || (kind === 'video' && !('VideoDecoder' in window))) return
     const controller = new AbortController()
     let url: string | undefined
-    import('../lib/videoFrame')
-      .then(({ videoFrame }) => videoFrame(file, controller.signal))
+    import('../lib/queuePreview')
+      .then(({ queuePreview }) => queuePreview(file, kind, controller.signal))
       .then((blob) => {
         if (!blob || controller.signal.aborted) return
         url = URL.createObjectURL(blob)
         setFrame(url)
       })
       .catch(() => {
-        // Unsupported codecs still get a video icon and can be uploaded.
+        // Missing artwork and unsupported codecs keep the media icon.
       })
     return () => {
       controller.abort()
@@ -34,7 +35,7 @@ export function QueuePreview({ file, kind, done }: { file: File; kind: MediaKind
 
   return (
     <span className="queue-preview" role="img" aria-label={t(`media.${kind}`)}>
-      {kind === 'video' && frame ? <img src={frame} alt="" /> : <Icon size={26} weight="duotone" />}
+      {frame ? <img src={frame} alt="" onError={() => setFrame(undefined)} /> : <Icon size={26} weight="duotone" />}
       {done && <CheckCircleIcon className="success" size={18} weight="fill" />}
     </span>
   )

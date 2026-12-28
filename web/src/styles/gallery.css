@@ -37,7 +37,7 @@
 }
 .media-cover:enabled { cursor: pointer }
 .media-cover :is(img, video) { @apply pointer-events-none absolute inset-0 size-full object-cover }
-.music-icon { width: 32%; max-width: 64px; height: auto }
+.media-cover .music-icon { width: 32%; max-width: 64px; height: auto }
 .play-icon, .media-duration { background: rgb(10 26 18 / 76%); color: #fffef6 }
 .play-icon { @apply relative grid size-11 place-items-center rounded-full; padding-left: 2px }
 .media-duration {

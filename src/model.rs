@@ -4,11 +4,11 @@ use crate::{
 };
 use axum::{body::Bytes, http::StatusCode};
 use chrono::{SecondsFormat, Utc};
-use image::{ImageFormat, ImageReader};
+use image::ImageFormat;
 use img_parts::{DynImage, ImageEXIF};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, io::Cursor};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +71,7 @@ impl Blob {
     }
 
     pub fn can_thumbnail(&self) -> bool {
-        self.kind == Kind::Video || self.can_transform()
+        matches!(self.kind, Kind::Video | Kind::Audio) || self.can_transform()
     }
 
     // The digest, size and key always describe the bytes that will be persisted.
@@ -88,13 +88,7 @@ impl Blob {
                 image.set_exif(None);
                 bytes = image.encoder().bytes();
             }
-            let mut reader = ImageReader::with_format(Cursor::new(&bytes), decoder);
-            let mut limits = image::Limits::default();
-            limits.max_alloc = Some(128 * 1024 * 1024);
-            limits.max_image_width = Some(16384);
-            limits.max_image_height = Some(16384);
-            reader.limits(limits);
-            let image = reader.decode()?;
+            let image = format::decode(&bytes, decoder, 16384, 128 * 1024 * 1024)?;
             dimensions = Some((image.width(), image.height()));
         }
         let sha256 = digest(&bytes);
@@ -206,6 +200,7 @@ pub struct MultipartSession {
 mod tests {
     use super::*;
     use image::DynamicImage;
+    use std::io::Cursor;
 
     #[test]
     fn unicode_names_are_never_inferred_or_truncated() {

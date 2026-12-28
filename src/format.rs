@@ -2,7 +2,8 @@
 //! nor a client- or storage-supplied Content-Type participates in detection.
 use crate::model::Kind;
 use file_format::FileFormat;
-use image::ImageFormat;
+use image::{DynamicImage, ImageFormat, ImageReader};
+use std::io::Cursor;
 
 pub const SVG: &str = "image/svg+xml";
 
@@ -35,6 +36,21 @@ pub fn kind_for(mime: &str) -> Option<Kind> {
 // AVIF decoding requires a separate native decoder. Keep it and SVG as originals.
 pub fn decoder(mime: &str) -> Option<ImageFormat> {
     ImageFormat::from_mime_type(mime).filter(|f| *f != ImageFormat::Avif && f.reading_enabled())
+}
+
+pub fn decode(
+    bytes: &[u8],
+    format: ImageFormat,
+    max_side: u32,
+    max_alloc: u64,
+) -> image::ImageResult<DynamicImage> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(max_alloc);
+    limits.max_image_width = Some(max_side);
+    limits.max_image_height = Some(max_side);
+    reader.limits(limits);
+    reader.decode()
 }
 
 pub fn sniff(bytes: &[u8]) -> Option<Format> {

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import type { GalleryPage, UploadReceipt } from '../web/src/types'
-import { expect, test } from './fixtures'
+import { bucket, expect, test } from './fixtures'
 import { exportBackup, importBackup, navigate } from './upload'
 
 // Tiny ffmpeg fixtures use a solid color for H.264 and FLV video, and silence for MP3.
@@ -68,6 +68,7 @@ test('MP4 and MP3 from the queue to the gallery, player, clipboard and local bac
   await expect(cards).toHaveCount(1)
   await audioCard.getByRole('button', { name: 'silence.MP3' }).click()
   const audio = dialog.locator('audio[controls]')
+  await expect(dialog.locator('.music-icon')).toBeVisible()
   await expect(audio).toBeVisible()
   const playing = await audio.evaluateHandle(async (element: HTMLAudioElement) => {
     await element.play()
@@ -101,6 +102,59 @@ test('MP4 and MP3 from the queue to the gallery, player, clipboard and local bac
   } finally {
     await fresh.close()
   }
+})
+
+test('embedded audio art is ready in the local queue, upload receipt, gallery and player', async ({
+  page,
+  request,
+  site,
+}) => {
+  await page.goto('/')
+  await expect(page.getByText('The public gallery is empty')).toBeVisible()
+  const path = 'src/testdata/covered.mp3'
+  await page.locator('input[type=file]').setInputFiles(path)
+  const local = page.locator('.queue-preview img')
+  await expect(local).toHaveAttribute('src', /^blob:/)
+  await expect(local).toHaveJSProperty('naturalWidth', 96)
+  await page.getByRole('switch').check()
+  const uploaded = page.waitForResponse('**/api/upload')
+  await page.getByRole('button', { name: 'Start upload' }).click()
+  const { media }: UploadReceipt = await (await uploaded).json()
+  const thumb = '/i/' + media.id + '?thumbnail=1'
+  expect(media).toMatchObject({ kind: 'audio', thumbnail_url: thumb, width: null, height: null })
+  expect(media.variant_url).toBeUndefined()
+  expect(await (await request.get(media.url)).body()).toEqual(await readFile(path))
+  const cover = await request.get(thumb)
+  expect(cover.status()).toBe(200)
+  expect(cover.headers()['content-type']).toBe('image/webp')
+  const thumbs = await site.s3!.getObjects(bucket, { prefix: '_thumbs/', bodies: true })
+  expect(thumbs).toHaveLength(1)
+  expect(thumbs[0].key).toMatch(/^_thumbs\/_blobs\/[a-f0-9]{64}\.mp3\.webp$/)
+  expect(thumbs[0].body).toEqual(await cover.body())
+
+  const card = page.getByRole('button', { name: 'covered.mp3' })
+  await expect(card.locator('img')).toHaveAttribute('src', thumb)
+  if (media.duration !== null) await expect(card.locator('.media-duration')).toHaveText('0:03')
+  await page.reload()
+  await expect(card.locator('img')).toHaveAttribute('src', thumb)
+  await card.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.locator('.audio-preview img')).toHaveAttribute('src', thumb)
+  await dialog.locator('img').evaluate((image: HTMLImageElement) => image.decode())
+  await expect(dialog.locator('audio[controls]')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await navigate(page, 'My uploads')
+  await page.reload()
+  await expect(card.locator('img')).toHaveAttribute('src', thumb)
+  if (media.duration !== null) await expect(card.locator('.media-duration')).toHaveText('0:03')
+  // A broken poster must never turn the audio URL into an image or stop playback.
+  await page.route('**/i/*?thumbnail=1', (route) => route.fulfill({ status: 404 }))
+  await page.reload()
+  await expect(card.locator('.music-icon')).toBeVisible()
+  await card.click()
+  await expect(dialog.locator('.music-icon')).toBeVisible()
+  await dialog.locator('audio').evaluate((audio: HTMLAudioElement) => audio.play())
 })
 
 test.describe('signed media with a public CDN', () => {

@@ -6,11 +6,17 @@ import { useTranslation } from 'react-i18next'
 import type { MediaItem } from '../types'
 import { formatDuration, previewLink } from '../utils'
 
+export function AudioCover({ src }: { src?: string }) {
+  const [failed, setFailed] = useState<string>()
+  if (!src || failed === src) return <MusicNotesIcon className="music-icon" size={56} weight="duotone" />
+  return <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} />
+}
+
 // A receipt can arrive before the thumbnail job finishes. Fall back to the
 // original image or a muted first frame, then to the appropriate icon.
 function Cover({ item, disabled }: { item: MediaItem; disabled: boolean }) {
   const [failed, setFailed] = useState<string>()
-  if (item.kind === 'audio') return <MusicNotesIcon className="music-icon" weight="duotone" />
+  if (item.kind === 'audio') return <AudioCover src={disabled ? undefined : item.thumbnail_url} />
   const video = item.kind === 'video'
   const original = previewLink(item)
   if (disabled || failed === original) return video ? null : <FileImageIcon size={32} weight="duotone" />
