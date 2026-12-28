@@ -15,7 +15,7 @@ export const formatDate = (value: string | number) =>
     new Date(value),
   )
 export const createId = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
-const mediaLink = (url: string, id: string) => url || `${location.origin}/i/${id}`
+const mediaLink = (url: string | undefined, id: string) => url || `${location.origin}/i/${id}`
 
 export function formatDuration(seconds: number) {
   const total = Math.round(seconds)

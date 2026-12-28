@@ -205,6 +205,25 @@ async fn invalid_cursor_and_metadata_are_client_errors_before_storage() {
 }
 
 #[tokio::test]
+async fn multipart_parts_are_body_limited_before_session_or_storage_reads() {
+    let mut c = config();
+    c.multipart_chunk_bytes = 5 * 1024 * 1024;
+    let (state, requests) = state(c).await;
+    let app = router(state);
+    let response = app
+        .oneshot(
+            Request::post("/api/upload/multipart/missing/parts/1")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(vec![0; 5 * 1024 * 1024 + 1]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn configured_but_unavailable_storage_is_degraded() {
     let (mut state, _) = state(config()).await;
     state.storage = Storage::new(state.config.clone(), None);
@@ -389,17 +408,15 @@ async fn rate_limits_use_independent_peer_buckets() {
                 .status(),
             StatusCode::OK
         );
-        assert_eq!(
-            send(
-                &app,
-                Request::get("/api/media")
-                    .header("x-forwarded-for", "1.1.1.1")
-                    .extension(peer(ip))
-            )
-            .await
-            .status(),
-            StatusCode::TOO_MANY_REQUESTS
-        );
+        let limited = send(
+            &app,
+            Request::get("/api/media")
+                .header("x-forwarded-for", "1.1.1.1")
+                .extension(peer(ip)),
+        )
+        .await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers()[header::RETRY_AFTER], "60");
         assert_eq!(
             send(&app, Request::post("/api/upload").extension(peer(ip)))
                 .await
@@ -415,7 +432,141 @@ async fn rate_limits_use_independent_peer_buckets() {
             .status(),
             StatusCode::TOO_MANY_REQUESTS
         );
+        for _ in 0..2 {
+            assert_eq!(
+                send(
+                    &app,
+                    Request::post("/api/upload/multipart/session/parts/1").extension(peer(ip))
+                )
+                .await
+                .status(),
+                StatusCode::NOT_FOUND
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn admin_can_review_pending_media_and_read_reports_without_leaking_links() {
+    let (state, _) = state(config()).await;
+    let mut pending = Media::new(
+        state
+            .catalog
+            .get(&Uuid::from_u128(1).to_string())
+            .unwrap()
+            .unwrap()
+            .blob,
+        Metadata {
+            display_name: "pending.png".into(),
+            visibility: Visibility::Public,
+            ..Default::default()
+        },
+    );
+    pending.id = Uuid::from_u128(99).to_string();
+    pending.management_token_hash = Some(model::digest(b"receipt"));
+    pending.moderation_status = model::ModerationStatus::Pending;
+    state.catalog.insert(&pending).unwrap();
+    let id = pending.id.clone();
+    let app = router(state);
+
+    assert_eq!(
+        send(&app, Request::get("/api/admin/media")).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let queue = json_body(
+        send(
+            &app,
+            Request::get("/api/admin/media").header("x-admin-token", "admin"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(queue["items"].as_array().unwrap().len(), 1);
+    assert!(queue["items"][0].get("url").is_none());
+    assert_eq!(
+        send(&app, Request::get(format!("/api/admin/media/{id}/content")))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let content = send(
+        &app,
+        Request::get(format!("/api/admin/media/{id}/content")).header("x-admin-token", "admin"),
+    )
+    .await;
+    assert_eq!(content.status(), StatusCode::OK);
+    assert_eq!(
+        content.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    assert_eq!(
+        send(&app, Request::get(format!("/api/media/{id}")))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let receipt = json_body(
+        send(
+            &app,
+            Request::get(format!("/api/media/{id}")).header("x-management-token", "receipt"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(receipt["moderation_status"], "pending");
+    assert!(receipt.get("download_url").is_none());
+
+    let reject = app
+        .clone()
+        .oneshot(
+            Request::patch(format!("/api/admin/media/{id}"))
+                .header("x-admin-token", "admin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"moderation_status":"rejected"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reject.status(), StatusCode::OK);
+    let reject = json_body(reject).await;
+    assert_eq!(reject["moderation_status"], "rejected");
+    assert!(reject.get("url").is_none());
+
+    let approve = app
+        .clone()
+        .oneshot(
+            Request::patch(format!("/api/admin/media/{id}"))
+                .header("x-admin-token", "admin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"moderation_status":"approved"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let approve = json_body(approve).await;
+    assert_eq!(approve["moderation_status"], "approved");
+    assert!(approve["url"].is_string());
+    let report = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/media/{id}/report"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"reason":"copyright"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.status(), StatusCode::CREATED);
+    let reports = json_body(
+        send(
+            &app,
+            Request::get("/api/admin/reports?limit=1").header("x-admin-token", "admin"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(reports["items"].as_array().unwrap().len(), 1);
+    assert_eq!(reports["items"][0]["media_id"], id);
 }
 
 #[tokio::test]

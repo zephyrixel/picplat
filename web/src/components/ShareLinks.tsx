@@ -10,6 +10,7 @@ export function ShareLinks({ item }: { item: MediaItem }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const id = useId()
+  if (!item.url) return null
   const link = shareLink(item)
   return (
     <div className="share-links">

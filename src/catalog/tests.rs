@@ -226,6 +226,51 @@ fn search_treats_fts_syntax_literally_and_tracks_transactional_edits() {
 }
 
 #[test]
+fn moderation_queue_and_reports_are_bounded_and_ordered() {
+    let db = CatalogStore::open(":memory:").unwrap();
+    let mut item = Media::new(
+        Blob {
+            sha256: crate::model::digest(b"moderation"),
+            key: "_blobs/moderation.png".into(),
+            size: 10,
+            content_type: "image/png".into(),
+            kind: Kind::Image,
+            duration: None,
+            width: Some(2),
+            height: Some(2),
+        },
+        Metadata {
+            display_name: "review.png".into(),
+            visibility: Visibility::Public,
+            ..Default::default()
+        },
+    );
+    item.id = "review".into();
+    item.moderation_status = ModerationStatus::Pending;
+    db.insert(&item).unwrap();
+    assert_eq!(
+        db.moderation_queue(ModerationStatus::Pending, 0)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(db
+        .moderation_queue(ModerationStatus::Approved, 10)
+        .unwrap()
+        .is_empty());
+    assert!(!db.report("review", "spam").unwrap());
+    item.moderation_status = ModerationStatus::Approved;
+    db.update(&item).unwrap();
+    assert!(db.report("review", "spam").unwrap());
+    let reports = db.reports(0).unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        (&reports[0].media_id, &reports[0].reason),
+        (&"review".to_owned(), &"spam".to_owned())
+    );
+}
+
+#[test]
 fn common_terms_and_rare_filters_preserve_page_boundaries_in_all_orders() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("catalog.sqlite");

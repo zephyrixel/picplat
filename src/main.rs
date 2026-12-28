@@ -154,7 +154,13 @@ fn router(app_state: AppState) -> Router {
         .route("/media/:id/report", post(media::report));
     if config.admin_token_hash.is_some() {
         api = api
-            .route("/admin/media/:id", delete(admin::takedown))
+            .route("/admin/media", get(admin::media_queue))
+            .route(
+                "/admin/media/:id",
+                delete(admin::takedown).patch(admin::review),
+            )
+            .route("/admin/media/:id/content", get(admin::content))
+            .route("/admin/reports", get(admin::reports))
             .route("/admin/stats", get(admin::stats));
     }
     let uploads = Router::new()
@@ -168,14 +174,14 @@ fn router(app_state: AppState) -> Router {
         )
         .route(
             "/upload/multipart/:upload_id/parts/:part_number",
-            post(multipart::part),
+            post(multipart::part).layer(DefaultBodyLimit::max(config.multipart_chunk_bytes)),
         )
         .route(
             "/upload/multipart/:upload_id/complete",
             post(multipart::complete),
         )
         .route_layer(middleware::from_fn_with_state(
-            rate::Limit::per_minute(config.rate_limit_upload),
+            rate::Limit::upload_per_minute(config.rate_limit_upload),
             rate::check,
         ));
     let api = api

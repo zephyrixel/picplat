@@ -36,6 +36,14 @@ pub struct ExpiredSession {
     pub session: Option<MultipartSession>,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct CatalogReport {
+    pub id: i64,
+    pub media_id: String,
+    pub reason: String,
+    pub created_at: String,
+}
+
 fn enum_error(index: usize, value: &str, expected: &'static str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         index,
@@ -366,6 +374,41 @@ impl CatalogStore {
              SELECT id,? FROM media WHERE id=? AND moderation_status='approved'",
             params![reason, id],
         )? == 1)
+    }
+
+    pub fn moderation_queue(
+        &self,
+        status: ModerationStatus,
+        limit: usize,
+    ) -> anyhow::Result<Vec<Media>> {
+        let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
+        self.read()?
+            .prepare_cached(
+                "SELECT * FROM media_details
+                 WHERE moderation_status=? ORDER BY created_at DESC,id DESC LIMIT ?",
+            )?
+            .query_map(params![status.as_str(), limit], media_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    pub fn reports(&self, limit: usize) -> anyhow::Result<Vec<CatalogReport>> {
+        let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
+        self.read()?
+            .prepare_cached(
+                "SELECT id,media_id,reason,created_at FROM reports
+                 ORDER BY id DESC LIMIT ?",
+            )?
+            .query_map([limit], |row| {
+                Ok(CatalogReport {
+                    id: row.get(0)?,
+                    media_id: row.get(1)?,
+                    reason: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     pub fn add_session(&self, id: &str, session: &MultipartSession) -> anyhow::Result<()> {

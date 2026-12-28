@@ -54,26 +54,30 @@ fn view_with_job(state: &AppState, item: &Media, job: Option<&TranscodeStatus>) 
         "duration": blob.duration,
         "width": blob.width,
         "height": blob.height,
-        "url": policy.public_url(&direct),
-        "download_url": policy.public_url(&link(format!("/i/{id}?download=1"))),
     });
-    let image = blob.can_transform();
-    if image {
-        value["variant_url"] = json!(policy.public_url(&link(format!("/v/{id}"))));
-    }
-    if blob.can_thumbnail() {
-        if image || job.is_some_and(TranscodeStatus::succeeded) {
-            value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
+    // Pending and rejected media remain visible to their receipt holder for
+    // status refresh, while sharing operations stay unavailable until approval.
+    if item.approved() {
+        value["url"] = json!(policy.public_url(&direct));
+        value["download_url"] = json!(policy.public_url(&link(format!("/i/{id}?download=1"))));
+        let image = blob.can_transform();
+        if image {
+            value["variant_url"] = json!(policy.public_url(&link(format!("/v/{id}"))));
         }
-        if let Some(job) = job {
-            value["transcode_status"] = json!(job);
+        if blob.can_thumbnail() {
+            if image || job.is_some_and(TranscodeStatus::succeeded) {
+                value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
+            }
+            if let Some(job) = job {
+                value["transcode_status"] = json!(job);
+            }
         }
-    }
-    if policy.referers.is_some() {
-        value["preview_url"] = json!(direct);
-    }
-    if let Some(expires) = expires {
-        value["expires_at"] = json!(expires);
+        if policy.referers.is_some() {
+            value["preview_url"] = json!(direct);
+        }
+        if let Some(expires) = expires {
+            value["expires_at"] = json!(expires);
+        }
     }
     value
 }
@@ -111,10 +115,17 @@ pub async fn list(
     .map_err(catalog_failure)?
 }
 
-pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+pub async fn get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
     let item = state.media(&id)?;
     if !item.approved() {
-        return Err(missing());
+        if !headers.contains_key("x-management-token") {
+            return Err(missing());
+        }
+        verify_management(&headers, &item)?;
     }
     Ok(Json(view(&state, &item)))
 }

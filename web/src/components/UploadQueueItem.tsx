@@ -55,7 +55,14 @@ export function UploadQueueItem({
         </div>
         {result && <ShareLinks item={result} />}
         {item.status === 'uploading' && (
-          <div className="progress">
+          <div
+            className="progress"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={item.progress}
+            aria-valuetext={`${item.progress}%`}
+          >
             <i style={{ width: `${item.progress}%` }} />
           </div>
         )}

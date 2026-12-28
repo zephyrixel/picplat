@@ -215,6 +215,9 @@ async fn publish(
             };
             if state
                 .edit(&item.id, |current| {
+                    if current.moderation_status != ModerationStatus::Pending {
+                        return Err(api_error(StatusCode::CONFLICT, "媒体审核状态已由站长裁决"));
+                    }
                     current.moderation_status = status;
                     Ok(())
                 })

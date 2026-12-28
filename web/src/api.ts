@@ -1,5 +1,6 @@
 import { multipartProgress } from './lib/uploadQueuePersistence'
 import { ApiError, isAborted } from './lib/apiError'
+import { fileKind } from './lib/mediaFormats'
 import type { GalleryPage, MediaItem, MediaChanges, UploadOptions, UploadReceipt, SortMode } from './types'
 
 async function request(path: string, init?: RequestInit) {
@@ -20,8 +21,8 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 const mediaPath = (id: string) => '/api/media/' + encodeURIComponent(id)
 
-export function getMedia(id: string) {
-  return requestJson<MediaItem>(mediaPath(id))
+export function getMedia(id: string, receipt?: UploadReceipt) {
+  return requestJson<MediaItem>(mediaPath(id), receipt ? managementOptions(receipt) : undefined)
 }
 
 // Keep token-bearing requests on this origin, including after redirects.
@@ -51,15 +52,61 @@ export async function reportMedia(id: string, reason: string) {
   })
 }
 
-const MULTIPART_THRESHOLD = 8 * 1024 * 1024
+type UploadPolicy = {
+  multipart_threshold_bytes: number
+  max_upload_bytes: number
+  max_video_upload_bytes: number
+  max_audio_upload_bytes: number
+}
 
-export function uploadFile(
+const FALLBACK_POLICY: UploadPolicy = {
+  multipart_threshold_bytes: 8 * 1024 * 1024,
+  max_upload_bytes: 10 * 1024 * 1024,
+  max_video_upload_bytes: 256 * 1024 * 1024,
+  max_audio_upload_bytes: 64 * 1024 * 1024,
+}
+
+let uploadPolicy: Promise<UploadPolicy> | undefined
+
+function validPolicy(value: unknown): value is UploadPolicy {
+  if (!value || typeof value !== 'object') return false
+  const policy = value as Partial<UploadPolicy>
+  const threshold = policy.multipart_threshold_bytes
+  const limits = [policy.max_upload_bytes, policy.max_video_upload_bytes, policy.max_audio_upload_bytes]
+  return (
+    typeof threshold === 'number' &&
+    Number.isSafeInteger(threshold) &&
+    threshold >= 0 &&
+    limits.every((entry) => typeof entry === 'number' && Number.isSafeInteger(entry) && entry > 0)
+  )
+}
+
+function loadUploadPolicy() {
+  if (!uploadPolicy) {
+    uploadPolicy = requestJson<UploadPolicy>('/api/health')
+      .then((value) => (validPolicy(value) ? value : FALLBACK_POLICY))
+      .catch(() => FALLBACK_POLICY)
+  }
+  return uploadPolicy
+}
+
+export async function uploadFile(
   file: File,
   options: UploadOptions,
   onProgress: (progress: number) => void,
   signal?: AbortSignal,
 ): Promise<UploadReceipt> {
-  if (file.size >= MULTIPART_THRESHOLD) return uploadMultipartFile(file, options, onProgress, signal)
+  const policy = await loadUploadPolicy()
+  const kind = fileKind(file)
+  const max = kind === 'video'
+    ? policy.max_video_upload_bytes
+    : kind === 'audio'
+      ? policy.max_audio_upload_bytes
+      : policy.max_upload_bytes
+  if (file.size > max) throw new ApiError('limit')
+  if (file.size >= policy.multipart_threshold_bytes) {
+    return uploadMultipartFile(file, options, onProgress, signal)
+  }
   return new Promise((resolve, reject) => {
     const body = new FormData()
     body.append('file', file)

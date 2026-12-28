@@ -17,6 +17,7 @@ use std::{
 
 pub struct Limit {
     peers: Option<DefaultKeyedRateLimiter<IpAddr>>,
+    multipart_parts: Option<DefaultKeyedRateLimiter<IpAddr>>,
     requests: AtomicUsize,
 }
 
@@ -24,13 +25,36 @@ impl Limit {
     pub fn per_minute(rate: u32) -> Arc<Self> {
         Arc::new(Self {
             peers: NonZeroU32::new(rate).map(|n| RateLimiter::keyed(Quota::per_minute(n))),
+            multipart_parts: None,
+            requests: AtomicUsize::new(0),
+        })
+    }
+
+    // Multipart initiation and completion stay within the normal upload
+    // budget. Individual parts get a separate bounded budget so a valid
+    // 256 MiB upload (32 default-sized parts) cannot consume all of it before
+    // the completion request arrives.
+    pub fn upload_per_minute(rate: u32) -> Arc<Self> {
+        let parts = rate.checked_mul(4).map(|value| value.max(120));
+        Arc::new(Self {
+            peers: NonZeroU32::new(rate).map(|n| RateLimiter::keyed(Quota::per_minute(n))),
+            multipart_parts: parts
+                .and_then(NonZeroU32::new)
+                .map(|n| RateLimiter::keyed(Quota::per_minute(n))),
             requests: AtomicUsize::new(0),
         })
     }
 }
 
 pub async fn check(State(limit): State<Arc<Limit>>, request: Request, next: Next) -> Response {
-    if let Some(peers) = &limit.peers {
+    let path = request.uri().path();
+    let part_request = path.contains("/upload/multipart/") && path.contains("/parts/");
+    let peers = if part_request {
+        limit.multipart_parts.as_ref().or(limit.peers.as_ref())
+    } else {
+        limit.peers.as_ref()
+    };
+    if let Some(peers) = peers {
         // Use the socket peer. Forwarding headers on a public port are untrusted.
         let peer = request
             .extensions()
@@ -41,8 +65,13 @@ pub async fn check(State(limit): State<Arc<Limit>>, request: Request, next: Next
             peers.retain_recent();
         }
         if peers.check_key(&peer).is_err() {
-            return api_error(StatusCode::TOO_MANY_REQUESTS, "请求过于频繁，请稍后再试")
+            let mut response = api_error(StatusCode::TOO_MANY_REQUESTS, "请求过于频繁，请稍后再试")
                 .into_response();
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("60"),
+            );
+            return response;
         }
     }
     next.run(request).await

@@ -1,8 +1,12 @@
-use super::{verify, AppState};
-use crate::error::{api_error, ApiResult};
+use super::{media, verify, AppState};
+use crate::{
+    error::{api_error, bad_request, catalog_failure, ApiResult},
+    model::ModerationStatus,
+};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    response::Response,
     Json,
 };
 use serde::Deserialize;
@@ -23,6 +27,100 @@ pub async fn takedown(
 ) -> ApiResult<StatusCode> {
     require_admin(&state, &headers)?;
     state.remove(&id, |_| Ok(())).await
+}
+
+#[derive(Deserialize, Default)]
+pub struct MediaQuery {
+    status: Option<ModerationStatus>,
+    limit: Option<usize>,
+}
+
+pub async fn media_queue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<MediaQuery>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&state, &headers)?;
+    let status = query.status.unwrap_or(ModerationStatus::Pending);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let catalog = state.catalog.clone();
+    let rows = tokio::task::spawn_blocking(move || catalog.moderation_queue(status, limit))
+        .await
+        .map_err(catalog_failure)?
+        .map_err(catalog_failure)?;
+    let items = rows
+        .iter()
+        .map(|item| {
+            let mut value = media::view(&state, item);
+            value["admin_content_url"] = json!(format!("/api/admin/media/{}/content", item.id));
+            value
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({"status": status, "items": items})))
+}
+
+pub async fn content(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    require_admin(&state, &headers)?;
+    let item = state.media(&id)?;
+    state.storage.ensure_configured("S3 未配置，媒体暂不可用")?;
+    let mut response = state
+        .storage
+        .deliver(&item.blob.key, &item.blob.content_type, None)
+        .await?;
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    moderation_status: ModerationStatus,
+}
+
+pub async fn review(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Review>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&state, &headers)?;
+    if body.moderation_status == ModerationStatus::Pending {
+        return Err(bad_request("人工裁决必须是 approved 或 rejected"));
+    }
+    let item = state
+        .edit(&id, |item| {
+            item.moderation_status = body.moderation_status;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(media::view(&state, &item)))
+}
+
+pub async fn reports(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LimitQuery>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&state, &headers)?;
+    let limit = query.limit.unwrap_or(100).clamp(1, 100);
+    let catalog = state.catalog.clone();
+    let rows = tokio::task::spawn_blocking(move || catalog.reports(limit))
+        .await
+        .map_err(catalog_failure)?
+        .map_err(catalog_failure)?;
+    Ok(Json(json!({"items": rows})))
+}
+
+#[derive(Deserialize, Default)]
+pub struct LimitQuery {
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]

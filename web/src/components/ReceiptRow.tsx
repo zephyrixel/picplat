@@ -35,7 +35,7 @@ export function ReceiptRow({
   const refresh = async () => {
     setBusy(true)
     try {
-      const updated = await getMedia(media.id)
+      const updated = await getMedia(media.id, receipt)
       await onSave({ ...receipt, media: updated })
       notify.success('local.refreshed')
     } catch (e) {

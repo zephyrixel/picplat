@@ -104,12 +104,15 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 | 请求 | 行为 |
 | --- | --- |
 | `GET /api/media` | 只列出公开且审核通过的图片。`q` 匹配名称或标签子串，`tag` 精确筛选。`sort` 可为 `newest`、`oldest`、`largest`。`limit` 默认 40，范围 1–100。返回 `items`、`next_cursor`、`has_more`，下一页沿用筛选和排序并传 `cursor`。 |
-| `GET /api/media/{id}` | 按 ID 获取已通过审核的单图元数据，包含 `unlisted`。返回网址、尺寸、大小、内容类型、创建时间及可用的转码状态。 |
+| `GET /api/media/{id}` | 按 ID 获取已通过审核的单图元数据，包含 `unlisted`。返回网址、尺寸、大小、内容类型、创建时间及可用的转码状态。待审或拒绝的记录只能用该 media 的 `X-Management-Token` 刷新状态，响应不包含任何交付链接。 |
 | `PATCH /api/media/{id}` | 传 `X-Management-Token`，可分别修改 `display_name`、`visibility`、`tags`。空数组清空标签。令牌缺失或错误返回 403。 |
 | `DELETE /api/media/{id}` | 传该 media 的 `X-Management-Token`，永久删除自己的 media。令牌缺失或错误返回 403。删除会使直链和变体返回 404，并在 blob 没有其他引用时回收原图、缩略图和变体。 |
 | `POST /api/upload/instant` | 凭原图 `X-Management-Token`，传 `{"source_id":"…","display_name":"副本.jpg"}` 及可选可见性、标签。复用原图字节，签发独立回执。服务不提供按摘要探测隐藏图片的接口。 |
 | `POST /api/media/{id}/report` | 传 `{"reason":"举报理由"}`，长度 1–1000 字符。返回 201，仅记录，图片状态不变。 |
 | `DELETE /api/admin/media/{id}` | 仅站长可下架。成功返回 204，源站链接已失效但对象回收待重试时返回 202。 |
+
+站长令牌还可以使用以下审核闭环接口。`GET /api/admin/media` 默认返回 `pending`，通过 `?status=rejected` 或 `?status=approved` 查看其他状态，`limit` 范围为 1–100。`PATCH /api/admin/media/{id}` 传 `{"moderation_status":"approved"}` 或 `{"moderation_status":"rejected"}` 做人工裁决。`GET /api/admin/reports` 返回最新举报的 media ID、理由和时间。审核接口返回的 pending/rejected 记录只含元数据，避免把不可用的分享操作展示给管理端。迟到的审核 webhook 不会覆盖已经完成的人工裁决。
+队列条目还提供 `admin_content_url`。请求该地址时带 `X-Admin-Token` 可读取待审或拒绝媒体的原件，响应 `private, no-store`，普通 `/i/` 和 `/v/` 交付仍拒绝未审核媒体。
 
 ### 分片续传
 
@@ -130,7 +133,7 @@ curl -sS -G "$base/api/media" --data-urlencode 'tag=海边' -d 'limit=20'
 
 ### 审核和运维
 
-- 图片上限 `MAX_UPLOAD_BYTES` 默认 10 MiB，音频上限 `MAX_AUDIO_UPLOAD_BYTES` 默认 64 MiB，视频上限 `MAX_VIDEO_UPLOAD_BYTES` 默认 256 MiB，分片阈值和块大小默认 8 MiB。`RATE_LIMIT_UPLOAD_PER_MINUTE` 和 `RATE_LIMIT_API_PER_MINUTE` 对连接来源 IP 分别限速，默认每分钟 30 次上传请求（含分片）和 120 次其他业务请求。设 0 可关闭对应限制。超限返回 429。服务不信任任意转发头，代理后所有连接可能共享代理 IP，请在可信入口同步限制真实客户端及变体流量。
+- 图片上限 `MAX_UPLOAD_BYTES` 默认 10 MiB，音频上限 `MAX_AUDIO_UPLOAD_BYTES` 默认 64 MiB，视频上限 `MAX_VIDEO_UPLOAD_BYTES` 默认 256 MiB，分片阈值和块大小默认 8 MiB。网页从 `GET /api/health` 读取这些限制后预检文件并选择上传接口。`RATE_LIMIT_UPLOAD_PER_MINUTE` 和 `RATE_LIMIT_API_PER_MINUTE` 对连接来源 IP 分别限速，默认每分钟 30 次初始化、普通上传和完成请求，以及 120 次分片请求。设 0 可关闭对应限制。超限返回 429 和 `Retry-After: 60`。服务不信任任意转发头，代理后所有连接可能共享代理 IP，请在可信入口同步限制真实客户端及变体流量。
 - `MODERATION_WEBHOOK_URL` 接收 `event=upload`、blob 存储键 `key`、`sha256`、`size`、`content_type`、`width`、`height`。返回 JSON `status` 为 `approved`、`pending` 或 `rejected`。异步默认待审，失败保持待审。同步模式 `MODERATION_SYNC=true` 拒绝返回 422，钩子异常返回 502。未通过审核的图片不能进入图库或经直链读取。
 - 设置随机 `ADMIN_TOKEN` 才会注册站长接口，请求头为 `X-Admin-Token`。可在 catalog 执行 `SELECT media_id,reason,created_at FROM reports ORDER BY id DESC;` 查看举报。启用 `ACCESS_STATS_ENABLED` 后，站长可用 `GET /api/admin/stats` 或 `?id=…` 查看成功的原图和变体 GET 次数。缩略图和 HEAD 不计入。
 - `THUMBNAIL_MAX_DIMENSION` 控制缩略图长边，默认 640。`WATERMARK_SCOPE` 可设为 `off`、`direct`、`variants` 或 `both`，文字水印需提供可读字体文件。变更水印后清理相关衍生缓存。
