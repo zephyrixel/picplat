@@ -12,7 +12,7 @@ use crate::{
     config::AppConfig,
     error::{api_error, catalog_failure, missing, ApiResult},
     metrics::AppMetrics,
-    model::{token_matches, Media},
+    model::{token_matches, Blob, Media},
     moderation,
     purge::{Change, PurgeQueue},
     stats::AccessStats,
@@ -117,6 +117,18 @@ impl AppState {
             if let Some(old) = &item.legacy_key {
                 queue.invalidate(&self.config.links, old, event);
             }
+        }
+    }
+
+    /// Claim a missing preview without making the request wait for decoding.
+    /// The catalog transition is idempotent, so gallery cards and direct image
+    /// requests can race safely on the same Blob.
+    pub(crate) fn ensure_thumbnail(&self, blob: &Blob) {
+        if !blob.can_thumbnail() || blob.preview_hash.is_some() {
+            return;
+        }
+        if let Err(error) = self.transcode.enqueue_thumbnail(blob) {
+            tracing::warn!(key = %blob.key, %error, "could not enqueue lazy thumbnail");
         }
     }
 }

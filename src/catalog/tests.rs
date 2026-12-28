@@ -36,12 +36,16 @@ fn v1_upgrade_preserves_identity_order_and_shared_references() {
         assert_eq!(p.management_token_hash, Some("00".repeat(32)));
         assert_eq!(p.blob.sha256, "00".repeat(32));
         assert_eq!(p.meta.tags, ["海岸线", "A", "共享"]);
+        assert_eq!(
+            store.preview_state(&p.blob.key).unwrap(),
+            PreviewState::Missing
+        );
         assert_eq!(query(&store, "海岸线", "").len(), 1);
         assert_eq!(query(&store, "photo", "共享").len(), 1);
         assert!(query(&store, "review", "").is_empty());
         assert!(query(&store, "private", "").is_empty());
         let db = store.db().unwrap();
-        assert_eq!(count(&db, "PRAGMA user_version"), 5);
+        assert_eq!(count(&db, "PRAGMA user_version"), 6);
         assert_eq!(count(&db, "PRAGMA auto_vacuum"), 2);
         assert_eq!(
             count(
@@ -72,6 +76,68 @@ fn v1_upgrade_preserves_identity_order_and_shared_references() {
     assert_eq!(count(&store.db().unwrap(), "SELECT count(*) FROM tags"), 2);
     assert_eq!(store.get("s").unwrap().unwrap().meta.tags, ["共享", "A"]);
     assert!(query(&store, "海岸线", "").is_empty());
+}
+
+#[test]
+fn preview_state_claims_once_and_persists_ready_or_terminal_failure() {
+    let store = CatalogStore::open(":memory:").unwrap();
+    let mut item = Media::new(
+        Blob {
+            preview_hash: None,
+            sha256: crate::model::digest(b"lazy-preview"),
+            key: "_blobs/lazy.png".into(),
+            size: 12,
+            content_type: "image/png".into(),
+            kind: Kind::Image,
+            duration: None,
+            width: Some(2),
+            height: Some(2),
+        },
+        Metadata {
+            display_name: "lazy.png".into(),
+            ..Default::default()
+        },
+    );
+    item.id = "lazy".into();
+    store.insert(&item).unwrap();
+    assert_eq!(
+        store.preview_state(&item.blob.key).unwrap(),
+        PreviewState::Missing
+    );
+    assert!(store.mark_preview_pending(&item.blob.key).unwrap());
+    assert!(!store.mark_preview_pending(&item.blob.key).unwrap());
+    assert_eq!(
+        store.preview_state(&item.blob.key).unwrap(),
+        PreviewState::Pending
+    );
+    store.mark_preview_failed(&item.blob.key).unwrap();
+    assert_eq!(
+        store.preview_state(&item.blob.key).unwrap(),
+        PreviewState::Failed
+    );
+    assert!(!store.mark_preview_pending(&item.blob.key).unwrap());
+
+    let mut ready = item;
+    ready.id = "ready".into();
+    ready.blob.sha256 = crate::model::digest(b"ready-preview");
+    ready.blob.key = "_blobs/ready.png".into();
+    store.insert(&ready).unwrap();
+    assert!(store.mark_preview_pending(&ready.blob.key).unwrap());
+    assert!(store.mark_preview_ready(&ready.blob.key, "abc123").unwrap());
+    assert_eq!(
+        store.preview_state(&ready.blob.key).unwrap(),
+        PreviewState::Ready
+    );
+    assert_eq!(
+        store
+            .get("ready")
+            .unwrap()
+            .unwrap()
+            .blob
+            .preview_hash
+            .as_deref(),
+        Some("abc123")
+    );
 }
 
 #[test]
@@ -391,7 +457,7 @@ fn old_access_counts_roll_up_once_and_survive_paged_pruning() {
             3
         );
     }
-    assert_eq!(count(&store.db().unwrap(), "PRAGMA user_version"), 5);
+    assert_eq!(count(&store.db().unwrap(), "PRAGMA user_version"), 6);
     assert_eq!(count(&store.db().unwrap(), "SELECT count(*) FROM sqlite_schema WHERE name IN ('image_access','access_total','transcode_jobs')"), 0);
 }
 
@@ -414,6 +480,15 @@ fn upgrading_v4_adds_direct_tickets_without_rebuilding_media() {
         .unwrap();
     assert_eq!(item.counts.like_count, 7);
     assert!(item.blob.preview_hash.is_none());
+    assert_eq!(
+        db.query_row(
+            "SELECT preview_state FROM blobs WHERE storage_key=?",
+            [&item.blob.key],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "missing"
+    );
     assert_eq!(count(&db, "SELECT count(*) FROM direct_uploads"), 0);
-    assert_eq!(count(&db, "PRAGMA user_version"), 5);
+    assert_eq!(count(&db, "PRAGMA user_version"), 6);
 }

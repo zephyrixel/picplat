@@ -3,6 +3,7 @@ use super::{
     AppState,
 };
 use crate::{
+    catalog::PreviewState,
     error::{api_error, catalog_failure, missing, ApiResult},
     keys::legacy_thumbnail_source,
     model::Media,
@@ -76,8 +77,21 @@ async fn deliver(
         ));
     }
     let thumb = !variant && (query.thumbnail.as_deref() == Some("1") || old_thumbnail.is_some());
-    if thumb && !blob.can_thumbnail() {
-        return Err(missing());
+    let preview_state = if thumb {
+        Some(state.catalog.preview_state(key).map_err(catalog_failure)?)
+    } else {
+        None
+    };
+    if thumb {
+        if !blob.can_thumbnail() || preview_state == Some(PreviewState::Failed) {
+            return Err(missing());
+        }
+        if blob.preview_hash.is_none() && key.starts_with(crate::keys::DIRECT_PREFIX) {
+            if preview_state == Some(PreviewState::Missing) {
+                state.ensure_thumbnail(blob);
+            }
+            return Err(missing());
+        }
     }
     // Server-generated thumbnails already have the variant watermark. A
     // browser preview only needs it at delivery, never during finalize.
@@ -88,10 +102,18 @@ async fn deliver(
     let mut response = if let Some(spec) = spec {
         deliver_variant(state, key, spec).await?
     } else if thumb && !mark_preview {
-        state
+        match state
             .storage
             .deliver(&blob.thumbnail_key(), "image/webp", None)
-            .await?
+            .await
+        {
+            Ok(response) => response,
+            Err((StatusCode::NOT_FOUND, _)) => {
+                state.ensure_thumbnail(blob);
+                return Err(missing());
+            }
+            Err(error) => return Err(error),
+        }
     } else if mark_preview || state.config.watermark.direct_enabled() && blob.can_transform() {
         let image = if mark_preview {
             state.storage.decode_preview(&blob.thumbnail_key()).await?

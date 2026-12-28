@@ -2,8 +2,9 @@ use crate::{
     av,
     catalog::{CatalogStore, JobStore, TranscodeJob, TranscodeStatus},
     config::AppConfig,
-    keys::thumbnail_key,
-    model::{Blob, Kind},
+    format,
+    keys::{preview_key, thumbnail_key, DIRECT_PREFIX},
+    model::{digest, Blob, Kind},
     storage::Storage,
 };
 use anyhow::Context;
@@ -42,11 +43,19 @@ impl TranscodeQueue {
     }
 
     pub fn enqueue_thumbnail(&self, blob: &Blob) -> anyhow::Result<()> {
-        if !blob.can_thumbnail() {
+        if !blob.can_thumbnail() || blob.preview_hash.is_some() {
             return Ok(());
         }
-        self.jobs
-            .enqueue(&blob.key, self.config.transcode_max_retries)?;
+        if !self.catalog.mark_preview_pending(&blob.key)? {
+            return Ok(());
+        }
+        if let Err(error) = self
+            .jobs
+            .enqueue(&blob.key, self.config.transcode_max_retries)
+        {
+            let _ = self.catalog.mark_preview_missing(&blob.key);
+            return Err(error);
+        }
         self.notify.notify_one();
         Ok(())
     }
@@ -54,15 +63,26 @@ impl TranscodeQueue {
     // The upload receipt is also the local library entry. Use the bytes already
     // in memory and publish a URL only after the optional thumbnail is stored.
     pub async fn audio_thumbnail(&self, blob: &Blob, source: Bytes) -> anyhow::Result<()> {
-        if self.status_for(&blob.key)?.is_some() {
+        if blob.preview_hash.is_some() || !self.catalog.mark_preview_pending(&blob.key)? {
             return Ok(());
         }
-        let Some(image) = av::audio_cover(&blob.content_type, source).await? else {
-            return Ok(());
+        let image = match av::audio_cover(&blob.content_type, source).await {
+            Ok(Some(image)) => image,
+            Ok(None) => {
+                self.catalog.mark_preview_failed(&blob.key)?;
+                return Ok(());
+            }
+            Err(error) => {
+                let _ = self.catalog.mark_preview_missing(&blob.key);
+                return Err(error);
+            }
         };
         let max = self.config.thumbnail_max_dimension;
         let bytes = tokio::task::spawn_blocking(move || encode_thumbnail(&image, max)).await??;
-        self.store_thumbnail(&blob.key, bytes).await?;
+        if let Err(error) = self.store_thumbnail(&blob.key, bytes).await {
+            let _ = self.catalog.mark_preview_missing(&blob.key);
+            return Err(error);
+        }
         self.jobs
             .record_ready(&blob.key, self.config.transcode_max_retries)
     }
@@ -96,7 +116,11 @@ impl TranscodeQueue {
             warn!(job_id = job.id, source_key = %job.source_key, attempts = job.attempts.saturating_add(1), %error, "transcode job failed");
             error.to_string()
         });
+        let terminal = failure.is_some() && job.attempts.saturating_add(1) >= job.max_attempts;
         self.jobs.finish(&job, failure.as_deref())?;
+        if terminal {
+            self.catalog.mark_preview_failed(&job.source_key)?;
+        }
         Ok(true)
     }
 
@@ -105,9 +129,12 @@ impl TranscodeQueue {
         let Some(blob) = self.catalog.source(&job.source_key)? else {
             return self.forget(&job.source_key);
         };
+        if blob.preview_hash.is_some() {
+            return self.forget(&job.source_key);
+        }
         let bytes = if blob.kind == Kind::Video {
             if !av::has_ffmpeg().await {
-                return self.forget(&job.source_key);
+                anyhow::bail!("ffmpeg unavailable")
             }
             let url = self
                 .storage
@@ -115,12 +142,28 @@ impl TranscodeQueue {
                 .await
                 .map_err(|_| anyhow::anyhow!("读取视频失败"))?;
             av::cover(&url, self.config.thumbnail_max_dimension).await?
-        } else if blob.can_transform() {
-            let image = self
+        } else if blob.kind == Kind::Audio {
+            let Some(image) = self
                 .storage
-                .decode_image(&blob)
+                .audio_cover(&blob)
                 .await
-                .map_err(|_| anyhow::anyhow!("读取原图失败"))?;
+                .map_err(crate::storage::s3_error)?
+            else {
+                anyhow::bail!("没有可用的音频封面")
+            };
+            let max = self.config.thumbnail_max_dimension;
+            tokio::task::spawn_blocking(move || encode_thumbnail(&image, max)).await??
+        } else if blob.can_transform() {
+            let source = self
+                .storage
+                .get_object(&blob.key)
+                .await
+                .map_err(crate::storage::s3_error)?;
+            let decoder = format::decoder(&blob.content_type).context("原图格式不可解码")?;
+            let image = tokio::task::spawn_blocking(move || {
+                format::decode(&source, decoder, 16_384, 128 * 1024 * 1024)
+            })
+            .await??;
             let config = self.config.clone();
             tokio::task::spawn_blocking(move || {
                 let image = config.watermark.apply_variant(image)?;
@@ -128,16 +171,23 @@ impl TranscodeQueue {
             })
             .await??
         } else {
-            return self.forget(&job.source_key);
+            anyhow::bail!("媒体不支持服务端预览")
         };
         self.store_thumbnail(&job.source_key, bytes).await
     }
 
     async fn store_thumbnail(&self, source_key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let hash = digest(&bytes);
+        let key = if source_key.starts_with(DIRECT_PREFIX) {
+            preview_key(source_key, &hash)
+        } else {
+            thumbnail_key(source_key)
+        };
         self.storage
-            .put(&thumbnail_key(source_key), bytes, "image/webp")
+            .put(&key, bytes, "image/webp")
             .await
             .map_err(|_| anyhow::anyhow!("写入缩略图失败"))?;
+        self.catalog.mark_preview_ready(source_key, &hash)?;
         Ok(())
     }
 }

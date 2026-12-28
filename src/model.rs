@@ -112,16 +112,15 @@ impl Blob {
     }
 
     pub fn thumbnail_key(&self) -> String {
-        match self.preview_hash.as_deref() {
-            Some(hash) => keys::preview_key(&self.key, hash),
-            None => keys::thumbnail_key(&self.key),
+        if self.key.starts_with(keys::DIRECT_PREFIX) {
+            if let Some(hash) = self.preview_hash.as_deref() {
+                return keys::preview_key(&self.key, hash);
+            }
         }
+        keys::thumbnail_key(&self.key)
     }
 
     pub fn can_thumbnail(&self) -> bool {
-        if self.key.starts_with(keys::DIRECT_PREFIX) {
-            return self.preview_hash.is_some();
-        }
         matches!(self.kind, Kind::Video | Kind::Audio) || self.can_transform()
     }
 

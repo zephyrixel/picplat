@@ -14,7 +14,7 @@ pub struct TranscodeJob {
     pub id: i64,
     pub source_key: String,
     pub attempts: u32,
-    max_attempts: u32,
+    pub(crate) max_attempts: u32,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]

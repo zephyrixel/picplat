@@ -1,4 +1,5 @@
 use crate::{
+    av,
     config::AppConfig,
     error::{api_error, ApiResult},
     format,
@@ -581,6 +582,17 @@ impl Storage {
             .bytes()
             .await
             .map_err(object_error)
+    }
+
+    /// Audio tags and embedded pictures are read from a bounded S3 range. The
+    /// original is never staged or downloaded wholesale for a lazy preview.
+    pub async fn audio_cover(&self, blob: &Blob) -> ApiResult<Option<image::DynamicImage>> {
+        let bytes = self
+            .prefix(&blob.key, blob.size as u64, &blob.content_type)
+            .await?;
+        av::audio_cover(&blob.content_type, bytes)
+            .await
+            .map_err(|error| api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, error.to_string()))
     }
     pub async fn list(&self, prefix: &str) -> ApiResult<Vec<String>> {
         let client = self.require_client("S3 未配置")?;

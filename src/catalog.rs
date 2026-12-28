@@ -19,6 +19,7 @@ use crate::model::{Blob, Kind, Media, Metadata, ModerationStatus, MultipartSessi
 use keyed_lock::r#async::KeyedLock;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
 use std::{
+    collections::HashMap,
     fs,
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -51,6 +52,31 @@ pub struct ExpiredSession {
     pub created_at: String,
     pub id: String,
     pub session: Option<MultipartSession>,
+}
+
+/// The durable preview lifecycle. `preview_hash` remains the ready marker for
+/// the generated object, while this state records a missing or terminal result
+/// without consulting the auxiliary queue database.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreviewState {
+    #[default]
+    Missing,
+    Pending,
+    Ready,
+    Failed,
+}
+
+impl PreviewState {
+    fn parse(value: &str) -> rusqlite::Result<Self> {
+        match value {
+            "missing" => Ok(Self::Missing),
+            "pending" => Ok(Self::Pending),
+            "ready" => Ok(Self::Ready),
+            "failed" => Ok(Self::Failed),
+            other => Err(enum_error(0, other, "preview_state")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -294,13 +320,81 @@ impl CatalogStore {
             .optional()?)
     }
 
+    pub fn preview_state(&self, key: &str) -> anyhow::Result<PreviewState> {
+        let value = self
+            .read()?
+            .prepare_cached("SELECT preview_state FROM blobs WHERE storage_key=?")?
+            .query_row([key], |row| row.get::<_, String>(0))
+            .optional()?;
+        Ok(value
+            .map(|value| PreviewState::parse(&value))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn preview_states_for(
+        &self,
+        keys: &[&str],
+    ) -> anyhow::Result<HashMap<String, PreviewState>> {
+        if keys.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.read()?
+            .prepare_cached(
+                "SELECT b.storage_key,b.preview_state
+                 FROM blobs b JOIN json_each(?) j ON j.value=b.storage_key",
+            )?
+            .query_map([serde_json::to_string(keys)?], |row| {
+                Ok((row.get(0)?, PreviewState::parse(row.get_ref(1)?.as_str()?)?))
+            })?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()
+            .map_err(Into::into)
+    }
+
+    /// Atomically claim the first lazy request for this Blob.
+    pub fn mark_preview_pending(&self, key: &str) -> anyhow::Result<bool> {
+        Ok(self.db()?.execute(
+            "UPDATE blobs SET preview_state='pending'
+             WHERE storage_key=? AND preview_hash IS NULL AND preview_state='missing'",
+            [key],
+        )? == 1)
+    }
+
+    pub fn mark_preview_missing(&self, key: &str) -> anyhow::Result<()> {
+        self.db()?.execute(
+            "UPDATE blobs SET preview_state='missing'
+             WHERE storage_key=? AND preview_hash IS NULL AND preview_state='pending'",
+            [key],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_preview_ready(&self, key: &str, hash: &str) -> anyhow::Result<bool> {
+        Ok(self.db()?.execute(
+            "UPDATE blobs SET preview_hash=?,preview_state='ready'
+             WHERE storage_key=? AND preview_hash IS NULL
+               AND preview_state IN ('missing','pending')",
+            params![hash, key],
+        )? == 1)
+    }
+
+    pub fn mark_preview_failed(&self, key: &str) -> anyhow::Result<()> {
+        self.db()?.execute(
+            "UPDATE blobs SET preview_state='failed'
+             WHERE storage_key=? AND preview_hash IS NULL AND preview_state IN ('missing','pending')",
+            [key],
+        )?;
+        Ok(())
+    }
+
     pub fn insert(&self, item: &Media) -> anyhow::Result<()> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         let b = &item.blob;
         tx.prepare_cached(
-            "INSERT INTO blobs(sha256,storage_key,size,content_type,width,height,kind,duration,preview_hash)
-             VALUES(unhex(?),?,?,?,?,?,?,?,?) ON CONFLICT(sha256) DO NOTHING",
+            "INSERT INTO blobs(sha256,storage_key,size,content_type,width,height,kind,duration,preview_hash,preview_state)
+             VALUES(unhex(?),?,?,?,?,?,?,?, ?,CASE WHEN ? IS NULL THEN 'missing' ELSE 'ready' END)
+             ON CONFLICT(sha256) DO NOTHING",
         )?
         .execute(params![
             b.sha256,
@@ -311,6 +405,7 @@ impl CatalogStore {
             b.height,
             b.kind.as_str(),
             b.duration,
+            b.preview_hash,
             b.preview_hash
         ])?;
         let seq = tx

@@ -1,6 +1,6 @@
 use super::{verify_management, AppState};
 use crate::{
-    catalog::{Search, SearchError, TranscodeStatus},
+    catalog::{PreviewState, Search, SearchError, TranscodeStatus},
     error::{bad_request, catalog_failure, missing, ApiResult},
     model::{Media, Visibility},
 };
@@ -25,10 +25,22 @@ pub(super) fn view(state: &AppState, item: &Media) -> Value {
     } else {
         None
     };
-    view_with_job(state, item, job.as_ref())
+    let preview_state = state
+        .catalog
+        .preview_state(&item.blob.key)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "preview state unavailable");
+            PreviewState::Missing
+        });
+    view_with_job(state, item, job.as_ref(), preview_state)
 }
 
-fn view_with_job(state: &AppState, item: &Media, job: Option<&TranscodeStatus>) -> Value {
+fn view_with_job(
+    state: &AppState,
+    item: &Media,
+    job: Option<&TranscodeStatus>,
+    preview_state: PreviewState,
+) -> Value {
     let policy = &state.config.links;
     let expires = policy
         .signing
@@ -66,8 +78,12 @@ fn view_with_job(state: &AppState, item: &Media, job: Option<&TranscodeStatus>) 
         if image {
             value["variant_url"] = json!(policy.public_url(&link(format!("/v/{id}"))));
         }
-        if blob.can_thumbnail() {
-            if image || blob.preview_hash.is_some() || job.is_some_and(TranscodeStatus::succeeded) {
+        if blob.can_thumbnail() && preview_state != PreviewState::Failed {
+            if image
+                || blob.preview_hash.is_some()
+                || blob.key.starts_with(crate::keys::DIRECT_PREFIX)
+                || job.is_some_and(TranscodeStatus::succeeded)
+            {
                 value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
             }
             if let Some(job) = job {
@@ -102,9 +118,23 @@ pub(super) fn views(state: &AppState, items: &[Media]) -> Vec<Value> {
         tracing::warn!(%error, "thumbnail status unavailable");
         Default::default()
     });
+    let states = state
+        .catalog
+        .preview_states_for(&keys)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "preview states unavailable");
+            Default::default()
+        });
     items
         .iter()
-        .map(|item| view_with_job(state, item, jobs.get(&item.blob.key)))
+        .map(|item| {
+            view_with_job(
+                state,
+                item,
+                jobs.get(&item.blob.key),
+                states.get(&item.blob.key).copied().unwrap_or_default(),
+            )
+        })
         .collect()
 }
 
@@ -117,6 +147,9 @@ pub async fn list(
     // response assembly off the async worker servicing other requests.
     tokio::task::spawn_blocking(move || {
         let (items, next) = state.catalog.list(search).map_err(search_error)?;
+        for item in &items {
+            state.ensure_thumbnail(&item.blob);
+        }
         let items = views(&state, &items);
         Ok(Json(
             json!({"items":items,"next_cursor":next,"has_more":next.is_some()}),
@@ -138,6 +171,7 @@ pub async fn get(
         }
         verify_management(&headers, &item)?;
     }
+    state.ensure_thumbnail(&item.blob);
     Ok(Json(view(&state, &item)))
 }
 
