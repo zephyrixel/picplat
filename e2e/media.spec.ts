@@ -3,7 +3,7 @@ import { readFile, rm } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { crc32 } from 'node:zlib'
 import { bucket, expect, image, test } from './fixtures'
-import { postImage } from './upload'
+import { postImage, storedReceipt } from './upload'
 
 test('default upload is local to the browser and never added to the public gallery', async ({ page, request }) => {
   await page.goto('/')
@@ -13,13 +13,25 @@ test('default upload is local to the browser and never added to the public galle
   await page.getByRole('button', { name: 'Start upload' }).click()
   const receipt = await (await response).json()
   expect(receipt.media.visibility).toBe('unlisted')
-  await expect(page.locator('.queue').getByRole('link')).toHaveAttribute('href', receipt.media.url)
+  await expect(page.locator('.queue').getByRole('link', { name: /\/i\// })).toHaveAttribute('href', receipt.media.url)
   await expect(page.getByRole('article')).toHaveCount(0)
   await page.reload()
   await expect(page.getByText('The public gallery is empty')).toBeVisible()
+  expect(await storedReceipt(page, receipt.media.id)).toEqual(receipt)
   expect(
-    await page.evaluate((id) => JSON.parse(localStorage.getItem('picplat-media:' + id)!), receipt.media.id),
-  ).toEqual(receipt)
+    await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('picplat-media:'))),
+  ).toEqual([])
+  await page.getByRole('navigation').getByText('My uploads').click()
+  const local = page.getByRole('article')
+  await expect(local).toContainText(receipt.media.display_name)
+  await expect(local).toContainText('Unlisted')
+  await expect(local.getByRole('link')).toHaveAttribute('href', receipt.media.url)
+  await page.reload()
+  await expect(local).toContainText(receipt.media.display_name)
+  await expect(local.getByRole('time')).toHaveAttribute('datetime', receipt.media.created_at)
+  await page.getByRole('navigation').getByText('Public gallery').click()
+  await expect(page.getByText('The public gallery is empty')).toBeVisible()
+  await expect(page.getByRole('article')).toHaveCount(0)
   expect((await request.get('/api/media/' + receipt.media.id)).status()).toBe(200)
   expect((await request.get(receipt.media.url)).status()).toBe(200)
   await expect((await request.get('/metrics')).text()).resolves.not.toContain(receipt.media.id)

@@ -1,11 +1,11 @@
 import { expect, image, test, waitForAppShell } from './fixtures'
-import { postImage, uploadImage } from './upload'
+import { postImage, storedReceipt, uploadImage } from './upload'
 
 test('public search follows token-scoped changes to the name and tags', async ({ page, request }) => {
   await page.goto('/')
   await expect(page.getByText('The public gallery is empty')).toBeVisible()
   const item = await uploadImage(page)
-  const receipt = await page.evaluate((id) => JSON.parse(localStorage.getItem('picplat-media:' + id)!), item.id)
+  const receipt = (await storedReceipt(page, item.id))!
   expect(receipt.media).toEqual(item)
   const patch = (data: object) =>
     request.patch('/api/media/' + item.id, {
@@ -69,7 +69,7 @@ test('reconnect refreshes the gallery and keeps local files queued until request
   await postImage(request, 'remote.png', { visibility: 'public' }, 'web/public/icon-512.png')
   await context.setOffline(false)
   await expect(page.getByRole('article')).toContainText('remote.png')
-  await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove from queue', exact: true })).toBeVisible()
   await page.getByLabel('Show in public gallery').check()
   await page.getByRole('button', { name: 'Start upload' }).click()
   await expect(page.getByRole('article')).toHaveCount(2)

@@ -24,15 +24,16 @@ export type ImageItem = {
 }
 export type GalleryPage = { items: ImageItem[]; next_cursor?: string | null; has_more: boolean }
 export type SortMode = 'newest' | 'oldest' | 'largest'
-export type UploadStatus = 'queued' | 'uploading' | 'done' | 'error' | 'cancelled'
-export type UploadItem = {
+export type UploadStatus = 'queued' | 'waiting' | 'uploading' | 'done' | 'error' | 'cancelled'
+export type UploadOptions = Pick<ImageItem, 'visibility' | 'tags'>
+export type MediaChanges = Partial<Pick<ImageItem, 'display_name' | 'visibility' | 'tags'>>
+export type UploadItem = UploadOptions & {
   id: string
   file: File
-  visibility: Visibility
   progress: number
   status: UploadStatus
   errorCode?: ErrorCode
-  result?: ImageItem
+  mediaId?: string
 }
 export type Visibility = 'unlisted' | 'public'
 export type UploadReceipt = { media: ImageItem; management_token: string }

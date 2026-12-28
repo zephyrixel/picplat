@@ -8,17 +8,9 @@
   padding-block: 14px;
   border-bottom: 1px solid var(--line);
 }
-.top-actions { @apply relative ml-auto flex flex-wrap items-center justify-end gap-2 }
+.top-actions { @apply relative flex flex-wrap items-center justify-end gap-2 }
 .brand { @apply flex items-center gap-2.5 }
 .brand span { font-size: 28px; font-weight: 640; letter-spacing: -.055em; line-height: 1.15 }
-.brand em {
-  @apply rounded-full bg-wash text-sage;
-  font-size: 11px;
-  font-style: normal;
-  font-weight: 550;
-  padding: 4px 10px;
-  margin-left: 3px;
-}
 .brand-mark { width: 38px; height: 38px; border-radius: 52% 28% 52% 36%; background: var(--sage); color: var(--on-sage) }
 footer {
   @apply flex flex-wrap items-center justify-between gap-3 text-muted;
@@ -28,12 +20,12 @@ footer {
 }
 main.frame { padding-bottom: 48px }
 
-.hero { @apply grid items-center; grid-template-columns: 1fr 1fr; padding-block: 24px 30px }
-.eyebrow { font-weight: 650; font-size: 11px; letter-spacing: .16em }
-.hero h1 { font-size: clamp(48px, 5.25vw, 76px); line-height: 1.02; margin-block: 14px 19px; font-weight: 520 }
-.hero h1:lang(zh) { font-size: clamp(44px, 4.6vw, 66px); line-height: 1.16 }
+.hero { @apply grid items-center; grid-template-columns: 1fr 1fr; padding-block: 18px 22px }
+.eyebrow { @apply flex items-center gap-2 text-sage; font-weight: 650; font-size: 11px; letter-spacing: .16em }
+.hero h1 { font-size: clamp(48px, 5vw, 72px); line-height: 1.02; margin-block: 14px 19px; font-weight: 520 }
+.hero h1:lang(zh) { font-size: clamp(44px, 4.35vw, 60px); line-height: 1.16 }
 .hero h1:lang(en) span { font-style: italic; font-weight: 470 }
-.subtitle { font-size: clamp(14px, 1.18vw, 16px); line-height: 1.65 }
+.subtitle { max-width: 50ch; font-size: clamp(14px, 1.18vw, 16px); line-height: 1.65 }
 .landscape {
   --sky: #f4d8ab;
   --haze: #f9e8c9;
@@ -50,7 +42,7 @@ main.frame { padding-bottom: 48px }
   --deep: #2c563f;
   --sprig: #547c51;
   --ochre: #c47748;
-  width: 100%;
+  width: min(100%, 500px); justify-self: center;
 }
 [data-theme='dark'] .landscape {
   --sky: #345b4f;
@@ -69,3 +61,16 @@ main.frame { padding-bottom: 48px }
   --sprig: #97b97e;
   --ochre: #e99769;
 }
+
+.topbar nav {
+  @apply flex items-center gap-1 rounded-full border border-line bg-paper p-1 text-muted;
+  font-size: 14px;
+  font-weight: 550;
+}
+.topbar nav a {
+  @apply inline-flex items-center justify-center gap-2 rounded-full;
+  padding: 10px 20px;
+}
+.topbar nav a:hover { background: var(--wash) }
+.topbar nav a[aria-current] { color: var(--on-sage); background: var(--sage) }
+main.frame > .notice:first-child { margin-top: 26px }

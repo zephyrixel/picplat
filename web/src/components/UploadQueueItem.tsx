@@ -3,52 +3,50 @@ import { CheckCircleIcon } from '@phosphor-icons/react/CheckCircle'
 import { FileImageIcon } from '@phosphor-icons/react/FileImage'
 import { XIcon } from '@phosphor-icons/react/X'
 import { useTranslation } from 'react-i18next'
-import type { UploadItem } from '../types'
+import type { ImageItem, UploadItem } from '../types'
 import { formatBytes } from '../utils'
+import { ShareLinks } from './ShareLinks'
+
 export function UploadQueueItem({
-  online,
+  canRetry,
   item,
-  onPublic,
+  result,
   onRetry,
   onCancel,
   onRemove,
 }: {
-  online: boolean
+  canRetry: boolean
   item: UploadItem
-  onPublic: (checked: boolean) => void
+  result?: ImageItem
   onRetry: () => void
   onCancel: () => void
   onRemove: () => void
 }) {
   const { t } = useTranslation()
-  const isFailed = item.status === 'error' || item.status === 'cancelled'
+  const failed = item.status === 'error' || item.status === 'cancelled'
+  const meta = result ?? item
   return (
     <div className="queue-row">
-      <FileImageIcon size={22} weight="duotone" className="file-icon" />
+      {result ? (
+        <CheckCircleIcon className="success" size={24} weight="duotone" />
+      ) : (
+        <FileImageIcon size={22} weight="duotone" className="file-icon" />
+      )}
       <div className="file-main">
-        <div className="file-name">{item.file.name}</div>
+        <div className="file-name">{result?.display_name ?? item.file.name}</div>
         <div className="file-meta">
-          {formatBytes(item.file.size)}
-          {item.status === 'queued' && (
-            <label className="ml-3 inline-flex items-center gap-1">
-              <input
-                type="checkbox"
-                checked={item.visibility === 'public'}
-                onChange={(e) => onPublic(e.target.checked)}
-              />
-              {t('upload.publish')}
-            </label>
-          )}
-          {item.result && (
-            <a href={item.result.url} className="ml-3 underline" target="_blank" rel="noopener">
-              {t('share.direct')}
-            </a>
-          )}
-          {item.status === 'uploading' && ` · ${item.progress}%`}
-          {isFailed && (
-            <span className="error-text">
+          {formatBytes(result?.size ?? item.file.size)}
+          {item.status !== 'queued' && (
+            <>
               {' '}
-              ·{' '}
+              · {t(`media.${meta.visibility}`)} {meta.tags.map((tag) => ' #' + tag)}
+            </>
+          )}
+          {item.status === 'waiting' && <> · {t('upload.waiting')}</>}
+          {item.status === 'uploading' && ` · ${item.progress}%`}
+          {failed && (
+            <span className="error-text">
+              {' · '}
               {item.status === 'cancelled'
                 ? t('upload.cancelled')
                 : item.errorCode
@@ -56,24 +54,26 @@ export function UploadQueueItem({
                   : t('upload.restored')}
             </span>
           )}
+          {result && result.moderation_status !== 'approved' && <> · {t(`media.${result.moderation_status}`)}</>}
         </div>
-        {(item.status === 'uploading' || item.status === 'done') && (
+        {result && <ShareLinks item={result} />}
+        {item.status === 'uploading' && (
           <div className="progress">
             <i style={{ width: `${item.progress}%` }} />
           </div>
         )}
       </div>
-      {item.status === 'done' ? (
-        <CheckCircleIcon className="success" size={22} weight="duotone" />
-      ) : item.status === 'uploading' ? (
+      {item.status === 'uploading' && (
         <button className="icon-btn" onClick={onCancel} aria-label={t('upload.cancel')}>
           <XIcon size={17} />
         </button>
-      ) : isFailed ? (
-        <button className="icon-btn" disabled={!online} onClick={onRetry} aria-label={t('upload.retry')}>
+      )}
+      {failed && (
+        <button className="icon-btn" disabled={!canRetry} onClick={onRetry} aria-label={t('upload.retry')}>
           <ArrowClockwiseIcon size={17} />
         </button>
-      ) : (
+      )}
+      {(item.status === 'queued' || failed) && (
         <button className="icon-btn" onClick={onRemove} aria-label={t('upload.remove')}>
           <XIcon size={17} />
         </button>

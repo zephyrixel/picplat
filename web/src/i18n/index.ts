@@ -1,3 +1,4 @@
+import { readLocal, writeLocal } from '../lib/localStorage'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import { en } from './en'
@@ -12,7 +13,7 @@ declare module 'i18next' {
 const preference = 'picplat-language'
 
 function initialLanguage() {
-  const saved = localStorage.getItem(preference)
+  const saved = readLocal(preference)
   if (saved === 'zh' || saved === 'en') return saved
   return navigator.languages.map((tag) => tag.split('-')[0]).find((lang) => lang === 'zh' || lang === 'en') ?? 'zh'
 }
@@ -31,6 +32,6 @@ void i18n.use(initReactI18next).init({
 })
 
 export function changeLanguage(language: string) {
-  localStorage.setItem(preference, language)
+  writeLocal(preference, language)
   void i18n.changeLanguage(language)
 }

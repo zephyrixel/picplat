@@ -1,29 +1,53 @@
+import { readLocal, writeLocal } from './lib/localStorage'
 import { ApiError } from './lib/apiError'
-import type { GalleryPage, UploadReceipt, Visibility, SortMode } from './types'
+import type { GalleryPage, ImageItem, MediaChanges, UploadOptions, UploadReceipt, SortMode } from './types'
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+async function request(path: string, init?: RequestInit) {
   const response = await fetch(path, { ...init, cache: 'no-store' }).catch((error) => {
     if (init?.signal?.aborted) throw error
     throw new ApiError('network')
   })
   if (!response.ok) throw ApiError.fromStatus(response.status)
+  return response
+}
+
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await request(path, init)
   return response.json().catch(() => {
     throw new ApiError('invalidResponse')
   })
 }
 
+export function updateMedia(receipt: UploadReceipt, changes: MediaChanges) {
+  return api<ImageItem>('/api/media/' + encodeURIComponent(receipt.media.id), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'X-Management-Token': receipt.management_token },
+    body: JSON.stringify(changes),
+    redirect: 'error',
+  })
+}
+
+export async function reportMedia(id: string, reason: string) {
+  await request('/api/media/' + encodeURIComponent(id) + '/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  })
+}
+
 export function uploadFile(
   file: File,
-  visibility: Visibility,
+  options: UploadOptions,
   onProgress: (progress: number) => void,
   signal?: AbortSignal,
 ): Promise<UploadReceipt> {
-  if (file.size >= 8 * 1024 * 1024) return uploadMultipartFile(file, visibility, onProgress, signal)
+  if (file.size >= 8 * 1024 * 1024) return uploadMultipartFile(file, options, onProgress, signal)
   return new Promise((resolve, reject) => {
     const body = new FormData()
     body.append('file', file)
     body.append('display_name', file.name)
-    body.append('visibility', visibility)
+    body.append('visibility', options.visibility)
+    body.append('tags', JSON.stringify(options.tags))
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/upload')
     xhr.upload.onprogress = (event) => {
@@ -69,14 +93,14 @@ function multipartSessionKey(file: File): string {
 
 async function uploadMultipartFile(
   file: File,
-  visibility: Visibility,
+  { visibility, tags }: UploadOptions,
   onProgress: (progress: number) => void,
   signal?: AbortSignal,
 ): Promise<UploadReceipt> {
-  const key = multipartSessionKey(file) + ':' + visibility
+  const key = multipartSessionKey(file) + ':' + visibility + (tags.length ? ':' + JSON.stringify(tags) : '')
   let session: MultipartSession | undefined
   try {
-    session = JSON.parse(localStorage.getItem(key) || 'null') as MultipartSession | undefined
+    session = JSON.parse(readLocal(key) || 'null') as MultipartSession | undefined
   } catch {
     session = undefined
   }
@@ -90,7 +114,7 @@ async function uploadMultipartFile(
       // Only a missing upload invalidates the local session. Keep progress across network failures.
       if (!(error instanceof ApiError && error.code === 'missing')) throw error
       session = undefined
-      localStorage.removeItem(key)
+      writeLocal(key, null)
     }
   }
   if (!session) {
@@ -100,11 +124,12 @@ async function uploadMultipartFile(
       body: JSON.stringify({
         display_name: file.name,
         visibility,
+        tags,
         size: file.size,
       }),
       signal,
     })
-    localStorage.setItem(key, JSON.stringify(session))
+    writeLocal(key, JSON.stringify(session))
   }
   const chunkSize = session.chunk_size || 8 * 1024 * 1024
   const parts = new Map<number, MultipartPart>((session.parts || []).map((part) => [part.part_number, part]))
@@ -126,7 +151,7 @@ async function uploadMultipartFile(
         },
       )
       parts.set(partNumber, result)
-      localStorage.setItem(key, JSON.stringify({ ...session, parts: Array.from(parts.values()) }))
+      writeLocal(key, JSON.stringify({ ...session, parts: Array.from(parts.values()) }))
       onProgress(Math.round((parts.size / count) * 100))
     }
     const result = await api<UploadReceipt>(`/api/upload/multipart/${encodeURIComponent(session.upload_id)}/complete`, {
@@ -135,7 +160,7 @@ async function uploadMultipartFile(
       body: JSON.stringify({ parts: Array.from(parts.values()).sort((a, b) => a.part_number - b.part_number) }),
       signal,
     })
-    localStorage.removeItem(key)
+    writeLocal(key, null)
     onProgress(100)
     return result
   } catch (error) {
@@ -143,7 +168,7 @@ async function uploadMultipartFile(
       void fetch(`/api/upload/multipart/${encodeURIComponent(session.upload_id)}`, {
         method: 'DELETE',
       })
-      localStorage.removeItem(key)
+      writeLocal(key, null)
     }
     throw error
   }

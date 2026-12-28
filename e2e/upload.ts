@@ -31,3 +31,47 @@ export async function postImage(
   expect(response.headers()['cache-control']).toBe('private, no-store')
   return response.json()
 }
+
+export async function storedReceipt(page: Page, id: string) {
+  return page.evaluate(
+    (key) =>
+      new Promise<UploadReceipt | undefined>((resolve, reject) => {
+        const open = indexedDB.open('picplat-upload-queue')
+        open.onerror = () => reject(open.error)
+        open.onsuccess = () => {
+          const db = open.result
+          const request = db.transaction('receipts', 'readonly').objectStore('receipts').get(key)
+          request.onerror = () => reject(request.error)
+          request.onsuccess = () => resolve(request.result)
+          db.close()
+        }
+      }),
+    id,
+  )
+}
+
+export const navigate = (page: Page, name: string) =>
+  page.getByRole('navigation').getByRole('link', { name, exact: true }).click()
+
+export async function exportBackup(page: Page, name = 'Export backup') {
+  const downloading = page.waitForEvent('download')
+  await page.getByRole('button', { name }).click()
+  const file = await downloading
+  expect(file.suggestedFilename()).toMatch(/^picplat-.*\.json$/)
+  return JSON.parse(await readFile(await file.path(), 'utf8'))
+}
+
+export async function importBackup(page: Page, data: unknown) {
+  await page.locator('input[type=file][accept*=json]').setInputFiles({
+    name: 'backup.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(data)),
+  })
+}
+
+export async function expectNoAccountOrDeleteActions(page: Page) {
+  const forbidden = /delete|sign in|log ?in|sign up|account|删除|登录|注册|账号|帐号/i
+  for (const role of ['button', 'link', 'menuitem'] as const) {
+    await expect(page.getByRole(role, { name: forbidden })).toHaveCount(0)
+  }
+}

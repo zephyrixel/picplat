@@ -1,8 +1,10 @@
-import { GithubLogoIcon } from '@phosphor-icons/react/GithubLogo'
+import { CloudArrowUpIcon } from '@phosphor-icons/react/CloudArrowUp'
+import { FolderOpenIcon } from '@phosphor-icons/react/FolderOpen'
+import { ImagesSquareIcon } from '@phosphor-icons/react/ImagesSquare'
+import type { View } from '../hooks/useView'
 import { LeafIcon } from '@phosphor-icons/react/Leaf'
 import { MoonStarsIcon } from '@phosphor-icons/react/MoonStars'
 import { PlantIcon } from '@phosphor-icons/react/Plant'
-import { SlidersHorizontalIcon } from '@phosphor-icons/react/SlidersHorizontal'
 import { SunIcon } from '@phosphor-icons/react/Sun'
 import { TranslateIcon } from '@phosphor-icons/react/Translate'
 import { WifiSlashIcon } from '@phosphor-icons/react/WifiSlash'
@@ -32,12 +34,34 @@ function LanguagePicker() {
   )
 }
 
+function Navigation({ view }: { view: View }) {
+  const { t } = useTranslation()
+  return (
+    <nav aria-label={t('app.nav')}>
+      {(
+        [
+          ['upload', CloudArrowUpIcon, t('app.upload')],
+          ['gallery', ImagesSquareIcon, t('gallery.title')],
+          ['uploads', FolderOpenIcon, t('local.title')],
+        ] as const
+      ).map(([key, Icon, label]) => (
+        <a key={key} href={'#' + key} aria-current={key === view ? 'page' : undefined}>
+          <Icon size={18} weight={key === view ? 'fill' : 'regular'} />
+          {label}
+        </a>
+      ))}
+    </nav>
+  )
+}
+
 export function Layout({
+  view,
   children,
   dark,
   onToggleTheme,
   inert,
 }: {
+  view: View
   children: ReactNode
   dark: boolean
   onToggleTheme: () => void
@@ -47,21 +71,18 @@ export function Layout({
   return (
     <div inert={inert} className="app-shell flex min-h-dvh flex-col">
       <header className="topbar frame">
-        <div className="brand">
+        <a className="brand" href="#upload">
           <div className="brand-mark grid place-items-center">
             <PlantIcon size={24} weight="fill" />
           </div>
           <span className="font-serif">{t('app.brand')}</span>
-          <em>{t('app.badge')}</em>
-        </div>
+        </a>
+        <Navigation view={view} />
         <div className="top-actions">
           <LanguagePicker />
           <button className="icon-btn" aria-label={t('app.theme')} aria-pressed={dark} onClick={onToggleTheme}>
             {dark ? <SunIcon size={21} weight="duotone" /> : <MoonStarsIcon size={21} weight="duotone" />}
           </button>
-          <a className="icon-btn" href="https://github.com" target="_blank" rel="noreferrer" aria-label={t('app.home')}>
-            <GithubLogoIcon size={21} weight="fill" />
-          </a>
         </div>
       </header>
       <main className="frame grow">{children}</main>
@@ -69,10 +90,6 @@ export function Layout({
         <span className="flex items-center gap-2">
           <PlantIcon size={18} weight="fill" />
           {t('app.footer')}
-        </span>
-        <span className="flex items-center gap-2">
-          <SlidersHorizontalIcon size={16} />
-          {t('app.config')}
         </span>
       </footer>
     </div>
@@ -97,7 +114,7 @@ export function Hero() {
   return (
     <section className="hero">
       <div>
-        <p className="eyebrow flex items-center gap-2 text-sage">
+        <p className="eyebrow">
           <LeafIcon size={17} weight="fill" />
           {t('app.eyebrow')}
         </p>

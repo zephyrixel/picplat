@@ -7,8 +7,18 @@ import type { ParseKeys } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { ImageItem } from '../types'
 import { shareLink } from '../utils'
+import { notify } from './Toast'
 
-export function CopyMenu({ item, onCopy }: { item: ImageItem; onCopy: (text: string, label: ParseKeys) => void }) {
+export async function copyLink(text: string, label: ParseKeys = 'share.direct') {
+  try {
+    await navigator.clipboard.writeText(text)
+    notify.success('share.copied', { label })
+  } catch {
+    notify.error('share.failed')
+  }
+}
+
+export function CopyMenu({ item }: { item: ImageItem }) {
   const { t } = useTranslation()
   const url = shareLink(item)
   const alt = item.display_name.replace(/[\\[\]]/g, '\\$&')
@@ -23,7 +33,7 @@ export function CopyMenu({ item, onCopy }: { item: ImageItem; onCopy: (text: str
   return (
     <div className="share-grid">
       {formats.map(({ label, icon: Icon, text }) => (
-        <button key={label} className="share-btn" onClick={() => onCopy(text, label)}>
+        <button key={label} className="share-btn" onClick={() => copyLink(text, label)}>
           <Icon size={18} />
           <span>{t(label)}</span>
         </button>

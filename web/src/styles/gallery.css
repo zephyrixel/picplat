@@ -1,7 +1,7 @@
-.library { margin-top: 48px }
+.library { margin-top: 40px }
 .section-head { @apply mb-5 flex items-center justify-between gap-5 }
 .section-title { @apply flex items-center gap-3 }
-.section-title h2 { font-size: 36px }
+.section-title :is(h1, h2) { font-size: 36px }
 .section-title span { @apply rounded-full bg-wash px-3 py-1 text-sage; font-size: 12px; font-weight: 600 }
 .section-head p { margin-top: 6px; font-size: 13px; color: var(--muted) }
 .library-tools { @apply flex items-center gap-2.5 }
@@ -35,8 +35,8 @@
 .tile-name { @apply w-full truncate; font-size: 14px; font-weight: 600 }
 .tile-meta { color: var(--muted); font-size: 12px; margin-block: 4px 12px; text-wrap: balance }
 .tile-labels { @apply mb-3 flex max-w-full flex-wrap gap-1 }
-.tile-labels span { @apply max-w-full truncate rounded-full bg-wash px-2 py-0.5 text-sage; font-size: 11px }
-.tile-labels span:first-child { background: var(--sand); color: var(--ink) }
+.tile-labels button { @apply max-w-full truncate rounded-full bg-wash px-2 py-0.5 text-sage; font-size: 12px }
+.tile-labels button:first-child { background: var(--sand); color: var(--ink) }
 .copy-mini { width: 100%; margin-top: auto; min-height: 35px; font-size: 12px }
 
 .empty {
@@ -49,3 +49,6 @@
 .virtual-loading { @apply flex items-center justify-center gap-2 p-3 text-muted; font-size: 13px }
 .spin { animation: spin 1s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
+
+.tile-labels button:hover { color: var(--on-sage); background: var(--sage) }
+.tag-filter { margin-bottom: 14px; max-width: 100% }

@@ -20,3 +20,16 @@ body:has(.modal-backdrop) { overflow: hidden }
 .share-grid { @apply grid gap-2 px-5 pt-5; grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)) }
 .share-btn { min-width: 0; font-size: 12px; padding-inline: 6px }
 .modal-actions { flex-wrap: wrap }
+
+body:has(dialog[open]) { overflow: hidden }
+.receipt-dialog { margin: auto; width: min(92vw, 490px); padding: 26px; color: var(--ink) }
+.receipt-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(7px) }
+.receipt-dialog form, .report-form { @apply grid gap-4; font-size: 14px; overflow-wrap: anywhere }
+.receipt-dialog h2 { font-size: 26px }
+.receipt-dialog p, .report-form p { font-size: 13px; line-height: 1.65 }
+.receipt-dialog p:not(.error-text), .report-form p:not(.error-text) { color: var(--muted) }
+.receipt-dialog label > .field, .report-form .field { margin-top: 7px }
+.receipt-dialog .media-fields { flex-direction: column; align-items: flex-start }
+.receipt-dialog .tags-field { flex-basis: auto; border-radius: var(--radius-field) }
+.report-form { flex-basis: 100%; padding-top: 16px; border-top: 1px solid var(--line) }
+.report-form textarea { resize: vertical; min-height: 88px }

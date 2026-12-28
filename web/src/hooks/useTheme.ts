@@ -1,3 +1,4 @@
+import { readLocal, writeLocal } from '../lib/localStorage'
 import { useEffect, useLayoutEffect, useState } from 'react'
 
 const key = 'picplat-theme'
@@ -5,7 +6,7 @@ const scheme = window.matchMedia('(prefers-color-scheme: dark)')
 
 export function useTheme() {
   const [preference, setPreference] = useState(() => {
-    const saved = localStorage.getItem(key)
+    const saved = readLocal(key)
     return saved === 'light' || saved === 'dark' ? saved : null
   })
   const [systemDark, setSystemDark] = useState(scheme.matches)
@@ -26,7 +27,7 @@ export function useTheme() {
 
   const toggleTheme = () => {
     const next = dark ? 'light' : 'dark'
-    localStorage.setItem(key, next)
+    writeLocal(key, next)
     setPreference(next)
   }
   return { dark, toggleTheme }

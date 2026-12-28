@@ -171,3 +171,18 @@ option { background: var(--paper); color: var(--ink) }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important }
 }
+
+.field {
+  @apply relative flex w-full min-w-0 items-center rounded-field border border-line bg-paper;
+  color: var(--ink);
+  min-height: 42px;
+  font-size: 14px;
+  font-weight: 400;
+  padding: 9px 13px;
+}
+.field:hover { border-color: var(--rim) }
+.field:has(:focus-visible) { outline: 3px solid var(--clay); outline-offset: 2px }
+.field input { width: 100%; min-width: 0; outline: 0 }
+.field svg { color: var(--sage); margin-right: 9px }
+.field[aria-invalid='true'], .field:has([aria-invalid='true']) { border-color: var(--danger) }
+.form-actions { @apply flex flex-wrap items-center justify-end gap-2 }

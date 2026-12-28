@@ -62,7 +62,7 @@ test('installable shell works offline, reconnects and never handles data navigat
   await context.setOffline(true)
   await page.reload()
   await expect(page.getByRole('status')).toContainText('You’re offline')
-  await expect(page.getByRole('heading', { name: 'Gallery' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Public gallery' })).toHaveCount(0)
   await page.goto('/?installed=1')
   await page.getByLabel('Language').selectOption('zh')
   await expect(page.getByRole('status')).toContainText('当前已离线')
@@ -92,7 +92,7 @@ test.describe('mobile', () => {
   test.use({ locale: 'zh-CN', viewport: { width: 375, height: 760 }, isMobile: true, hasTouch: true })
   test('browser language and mobile controls', async ({ page }) => {
     await page.goto('/')
-    await expect(page.getByRole('heading', { name: '图库' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '公共图库' })).toBeVisible()
     await page.locator('input[type=file]').setInputFiles(image)
     await expect(page.getByLabel('在公共图库展示')).not.toBeChecked()
     await page.getByLabel('语言').selectOption('en')

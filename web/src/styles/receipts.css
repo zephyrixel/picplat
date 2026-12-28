@@ -1,0 +1,56 @@
+.backup-actions { @apply flex flex-wrap gap-2 }
+.backup-note {
+  @apply mb-5 flex items-center gap-2.5 rounded-field px-4 py-3;
+  color: var(--ink);
+  background: var(--sand);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.backup-note svg { color: var(--clay) }
+.receipt-list { @apply grid gap-4 }
+.receipt {
+  @apply grid min-w-0 items-start gap-5 rounded-petal border border-line bg-paper p-4;
+  grid-template-columns: 162px minmax(0, 1fr) auto;
+  box-shadow: var(--shadow-soft);
+}
+.receipt-image {
+  @apply grid w-full place-items-center overflow-hidden rounded-field bg-wash text-sage;
+  aspect-ratio: 1.4;
+  cursor: zoom-in;
+}
+.receipt-image img { width: 100%; height: 100%; object-fit: cover; min-height: 0 }
+.receipt-info { min-width: 0; font-size: 13px }
+.receipt-heading { @apply flex items-center gap-2.5 }
+.receipt-heading strong { @apply truncate; font-size: 16px; font-weight: 600 }
+.badge {
+  @apply inline-flex shrink-0 items-center gap-1 rounded-full bg-wash px-2.5 py-1 text-sage;
+  font-size: 12px;
+  font-weight: 550;
+}
+.badge.unlisted { color: var(--clay); background: var(--blush) }
+.receipt-meta { font-size: 12px; line-height: 1.9; color: var(--muted); margin-block: 6px 10px; overflow-wrap: anywhere }
+.receipt-meta span { margin-left: 10px; color: var(--sage); font-weight: 550 }
+.receipt-actions {
+  @apply grid items-center gap-1 pl-4;
+  grid-template-columns: auto auto;
+  border-left: 1px solid var(--line);
+  margin-block: auto;
+}
+.receipt-actions .ghost-btn { grid-column: 1 / -1; font-size: 12px }
+.share-links { margin-top: 10px }
+.link-line {
+  @apply flex min-w-0 items-center gap-1 rounded-field border border-line bg-wash p-1;
+}
+.link-line a {
+  @apply min-w-0 grow truncate;
+  font-size: 13px;
+  line-height: 1.75;
+  padding-inline: 9px 4px;
+  color: var(--sage);
+  user-select: all;
+}
+.link-line a:hover { text-decoration: underline }
+.link-line button { flex-shrink: 0; min-height: 34px; height: 34px }
+.link-line .icon-btn { width: 34px }
+.link-line [aria-expanded='true'] svg { transform: rotate(180deg) }
+.share-links .share-grid { padding: 8px 0 0 }

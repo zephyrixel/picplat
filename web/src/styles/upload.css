@@ -29,10 +29,9 @@
 .dropzone small { margin-top: 12px; font-size: 12px }
 
 .queue { padding: 18px 18px 4px }
-.queue-head { @apply mb-3 flex flex-wrap items-center justify-between gap-3 }
-.queue-head strong { font-size: 15px; font-weight: 600 }
+.queue-head { @apply mb-2 flex flex-wrap items-center gap-3 text-muted; font-size: 13px }
+.queue-head strong { color: var(--ink); font-size: 15px; font-weight: 600 }
 .queue-head strong span { color: var(--sage); margin-left: 4px }
-.queue-head > div { @apply flex gap-1 }
 .queue-row { @apply flex items-center gap-3 border-t border-line py-3 }
 .file-icon, .success { color: var(--sage) }
 .file-main { @apply min-w-0 flex-1 }
@@ -41,3 +40,42 @@
 .error-text { color: var(--danger) }
 .progress { @apply mt-2 h-1 overflow-hidden rounded-full bg-wash }
 .progress i { display: block; height: 100%; background: var(--sage); border-radius: inherit; transition: width .2s }
+
+.upload-settings, .media-fields { @apply flex min-w-0 flex-wrap items-center gap-4 }
+.upload-settings { padding: 17px 20px 9px }
+.upload-settings .small-btn { min-height: 42px; padding-inline: 25px; font-size: 14px }
+.media-fields { flex: 1; column-gap: 28px }
+.publish { @apply inline-flex cursor-pointer items-center gap-2.5; font-size: 14px; font-weight: 550 }
+.tags-field { flex: 1 1 260px; border-radius: 24px }
+.media-fields .error-text { font-size: 13px; flex-basis: 100% }
+@media (forced-colors: none) {
+  .publish input[role='switch'] {
+    display: flex;
+    align-items: center;
+    width: 40px;
+    height: 24px;
+    padding: 3px;
+    background: var(--wash);
+    border-radius: 20px;
+    border: 1px solid var(--rim);
+  }
+  .publish input[role='switch']::after {
+    content: '';
+    width: 16px;
+    height: 16px;
+    background: var(--muted);
+    border: none;
+    border-radius: 50%;
+    margin: 0;
+    transform: none;
+    transition: transform .2s;
+  }
+  .publish input[role='switch']:checked { background: var(--sage); border-color: var(--sage) }
+  .publish input[role='switch']:checked::after { background: var(--on-sage); transform: translateX(16px) }
+}
+.upload-notes { @apply grid grid-cols-2 gap-5 text-muted; margin: 12px 20px 10px; font-size: 13px; line-height: 1.65 }
+.upload-notes p { @apply flex items-start gap-2; text-wrap: pretty }
+.upload-notes svg { color: var(--clay); margin-top: 2px }
+.queue-head .ghost-btn { margin-left: auto }
+.queue-head a { font-weight: 550; color: var(--sage) }
+.queue-head a:hover { text-decoration: underline }

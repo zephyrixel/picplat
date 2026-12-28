@@ -4,6 +4,7 @@
 @import './styles/upload.css' layer(components);
 @import './styles/gallery.css' layer(components);
 @import './styles/modal.css' layer(components);
+@import './styles/receipts.css' layer(components);
 @import './styles/responsive.css' layer(components);
 
 @source './components';

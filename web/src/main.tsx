@@ -1,71 +1,62 @@
 import './i18n'
 import { IconContext } from '@phosphor-icons/react/dist/lib/context'
-import type { ParseKeys } from 'i18next'
-import { useOnline } from './hooks/useOnline'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { useTranslation } from 'react-i18next'
 import { Gallery } from './components/Gallery'
 import { Hero, Layout, OfflineNotice } from './components/Layout'
 import { Lightbox } from './components/Lightbox'
-import { ToastHost, notify } from './components/Toast'
+import { MyUploads } from './components/MyUploads'
+import { ToastHost } from './components/Toast'
 import { UploadPanel } from './components/UploadPanel'
 import { useGallery } from './hooks/useGallery'
+import { useOnline } from './hooks/useOnline'
+import { useReceipts } from './hooks/useReceipts'
 import { useTheme } from './hooks/useTheme'
-import type { SortMode } from './types'
+import { useView } from './hooks/useView'
+import type { ImageItem } from './types'
 import './styles.css'
 
 function App() {
+  const { t } = useTranslation()
+  const view = useView()
   const online = useOnline()
   const { dark, toggleTheme } = useTheme()
-  const gallery = useGallery()
-  const [query, setQuery] = useState('')
-  const [sort, setSort] = useState<SortMode>('newest')
-  const [previewKey, setPreviewKey] = useState<string | null>(null)
-  const filters = useMemo(() => ({ query, sort }), [query, sort])
+  const receipts = useReceipts()
+  const showGallery = online && view !== 'uploads'
+  const { add, ...gallery } = useGallery(showGallery)
+  const [preview, setPreview] = useState<ImageItem | null>(null)
   useEffect(() => {
-    if (!online) return
-    void gallery.load(filters)
-  }, [online, gallery.load, filters])
-  const preview = gallery.items.find((item) => item.id === previewKey) ?? null
-  const copy = async (text: string, label: ParseKeys = 'share.direct') => {
-    try {
-      await navigator.clipboard.writeText(text)
-      notify.success('share.copied', { label })
-    } catch {
-      notify.error('share.failed')
-    }
-  }
+    window.scrollTo(0, 0)
+    setPreview(null)
+  }, [view])
+  useEffect(() => {
+    if (!online) setPreview(null)
+  }, [online])
+
   return (
     <>
-      <Layout dark={dark} onToggleTheme={toggleTheme} inert={online && !!preview}>
-        <Hero />
+      <Layout view={view} dark={dark} onToggleTheme={toggleTheme} inert={!!preview}>
+        {view === 'upload' && <Hero />}
         {!online && <OfflineNotice />}
+        {receipts.storageError && (
+          <p className="notice" role="alert">
+            {t('local.storageError')}
+          </p>
+        )}
         <UploadPanel
+          active={view === 'upload'}
           online={online}
-          onUploaded={(item) => {
-            if (!query && sort === 'newest') gallery.add(item)
-            else if (item.visibility === 'public') void gallery.load(filters)
+          receipts={receipts.records}
+          onUploaded={async (receipt, queueId) => {
+            await receipts.save(receipt, queueId)
+            add(receipt.media)
           }}
         />
-        {online && (
-          <Gallery
-            items={gallery.items}
-            loading={gallery.loading}
-            loadingMore={gallery.loadingMore}
-            hasMore={Boolean(gallery.nextCursor)}
-            error={gallery.error}
-            query={query}
-            sort={sort}
-            onQuery={setQuery}
-            onSort={setSort}
-            onRefresh={() => void gallery.load(filters)}
-            onLoadMore={() => gallery.loadMore(filters)}
-            onOpen={(item) => setPreviewKey(item.id)}
-            onCopyLink={(url) => copy(url)}
-          />
-        )}
+        {view === 'uploads' && <MyUploads receipts={receipts} online={online} onOpen={setPreview} />}
+        {showGallery && <Gallery {...gallery} standalone={view === 'gallery'} onOpen={setPreview} />}
       </Layout>
-      {online && preview && <Lightbox item={preview} onClose={() => setPreviewKey(null)} onCopy={copy} />}
+      {preview && <Lightbox item={preview} canReport={showGallery} onClose={() => setPreview(null)} />}
       <ToastHost dark={dark} />
     </>
   )
