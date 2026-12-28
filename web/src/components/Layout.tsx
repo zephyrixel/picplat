@@ -36,13 +36,11 @@ export function Layout({
   children,
   dark,
   onToggleTheme,
-  account,
   inert,
 }: {
   children: ReactNode
   dark: boolean
   onToggleTheme: () => void
-  account?: ReactNode
   inert: boolean
 }) {
   const { t } = useTranslation()
@@ -58,7 +56,6 @@ export function Layout({
         </div>
         <div className="top-actions">
           <LanguagePicker />
-          {account}
           <button className="icon-btn" aria-label={t('app.theme')} aria-pressed={dark} onClick={onToggleTheme}>
             {dark ? <SunIcon size={21} weight="duotone" /> : <MoonStarsIcon size={21} weight="duotone" />}
           </button>

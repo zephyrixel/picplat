@@ -5,10 +5,8 @@ export type ErrorCode = keyof typeof en.errors
 // Keep server diagnostics and browser-specific error text out of the UI and IndexedDB.
 const httpErrors: Record<number, ErrorCode> = {
   400: 'badRequest',
-  401: 'unauthorized',
   403: 'forbidden',
   404: 'missing',
-  409: 'conflict',
   413: 'limit',
   415: 'unsupported',
   422: 'rejected',
@@ -22,8 +20,7 @@ export class ApiError extends Error {
     super(code)
   }
 
-  static fromStatus(status: number, path?: string) {
-    if (status === 401 && path === '/api/auth/login') return new ApiError('login')
+  static fromStatus(status: number) {
     return new ApiError(httpErrors[status] ?? 'failed')
   }
 }

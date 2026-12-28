@@ -1,5 +1,4 @@
 import { DownloadSimpleIcon } from '@phosphor-icons/react/DownloadSimple'
-import { TrashIcon } from '@phosphor-icons/react/Trash'
 import { XIcon } from '@phosphor-icons/react/X'
 import type { ParseKeys } from 'i18next'
 import { useTranslation } from 'react-i18next'
@@ -12,15 +11,13 @@ export function Lightbox({
   item,
   onClose,
   onCopy,
-  onDelete,
 }: {
   item: ImageItem
   onClose: () => void
   onCopy: (text: string, label: ParseKeys) => void
-  onDelete: () => void
 }) {
   const { t } = useTranslation()
-  const url = item.preview_url ?? imageLink(item.url, item.key)
+  const url = item.preview_url ?? imageLink(item.url, item.id)
   const closeRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -45,14 +42,14 @@ export function Lightbox({
         className="modal"
         role="dialog"
         aria-modal="true"
-        aria-label={item.key}
+        aria-label={item.display_name}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-head">
           <div>
-            <strong>{item.key.split('/').pop()}</strong>
+            <strong>{item.display_name}</strong>
             <small>
-              {formatBytes(item.size)} · {formatDate(item.uploaded_at)}
+              {formatBytes(item.size)} · {formatDate(item.created_at)}
             </small>
             {item.expires_at && <small>{t('share.expires', { date: formatDate(item.expires_at * 1000) })}</small>}
           </div>
@@ -61,13 +58,13 @@ export function Lightbox({
           </button>
         </div>
         <div className="preview-stage">
-          <img src={url} alt={item.key} decoding="async" />
+          <img src={url} alt={item.display_name} decoding="async" />
         </div>
         <CopyMenu item={item} onCopy={onCopy} />
         <div className="modal-actions">
           <a
             className="secondary-btn"
-            href={url}
+            href={item.download_url}
             download
             target="_blank"
             rel={item.preview_url ? 'noopener' : 'noreferrer'}
@@ -75,10 +72,6 @@ export function Lightbox({
             <DownloadSimpleIcon size={16} />
             {t('share.download')}
           </a>
-          <button className="danger-btn" onClick={onDelete}>
-            <TrashIcon size={16} />
-            {t('share.delete')}
-          </button>
         </div>
       </div>
     </div>

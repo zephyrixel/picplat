@@ -8,12 +8,14 @@ import { formatBytes } from '../utils'
 export function UploadQueueItem({
   online,
   item,
+  onPublic,
   onRetry,
   onCancel,
   onRemove,
 }: {
   online: boolean
   item: UploadItem
+  onPublic: (checked: boolean) => void
   onRetry: () => void
   onCancel: () => void
   onRemove: () => void
@@ -27,6 +29,21 @@ export function UploadQueueItem({
         <div className="file-name">{item.file.name}</div>
         <div className="file-meta">
           {formatBytes(item.file.size)}
+          {item.status === 'queued' && (
+            <label className="ml-3 inline-flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={item.visibility === 'public'}
+                onChange={(e) => onPublic(e.target.checked)}
+              />
+              {t('upload.publish')}
+            </label>
+          )}
+          {item.result && (
+            <a href={item.result.url} className="ml-3 underline" target="_blank" rel="noopener">
+              {t('share.direct')}
+            </a>
+          )}
           {item.status === 'uploading' && ` · ${item.progress}%`}
           {isFailed && (
             <span className="error-text">

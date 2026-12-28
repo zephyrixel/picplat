@@ -1,11 +1,12 @@
-mod auth;
 mod catalog;
 mod config;
 mod error;
 mod links;
 mod metrics;
+mod model;
 mod moderation;
 mod purge;
+mod rate;
 mod routes;
 mod stats;
 mod storage;
@@ -21,12 +22,7 @@ use axum::{
     Router,
 };
 use config::AppConfig;
-use routes::{
-    access_stats, auth_login, auth_logout, auth_me, create_token, delete_images, direct_link,
-    health, image_variant, list_images, list_tokens, metrics as metrics_endpoint, multipart_abort,
-    multipart_complete, multipart_initiate, multipart_part, multipart_status, revoke_token,
-    sign_link, upload, AppState,
-};
+use routes::{admin, delivery, media, multipart, upload, AppState};
 use std::{path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
 use tower_http::{services::ServeDir, trace::TraceLayer};
@@ -49,6 +45,7 @@ async fn main() -> anyhow::Result<()> {
     let stats = config
         .stats_db_path
         .as_deref()
+        .filter(|_| config.admin_token_hash.is_some())
         .map(stats::AccessStats::open)
         .transpose()?
         .map(Arc::new);
@@ -58,25 +55,33 @@ async fn main() -> anyhow::Result<()> {
         &config.transcode_queue_db_path,
         storage.clone(),
         config.clone(),
+        catalog.clone(),
     )?);
-    let transcode_worker = tokio::spawn(transcode.clone().run());
-    let auth = auth::AuthStore::open(&config)?.map(Arc::new);
+    catalog::migration::run(&catalog, &storage, &transcode).await?;
     let app_state = AppState {
         config: config.clone(),
         storage,
         metrics: Arc::new(metrics::AppMetrics::new()),
-        auth,
         stats,
         catalog,
         purge,
-        transcode: Some(transcode),
+        transcode,
     };
+    if config.storage_configured() {
+        for key in app_state.catalog.unused_blobs()? {
+            app_state.reclaim(&key).await;
+        }
+    }
+    let transcode_worker = tokio::spawn(app_state.transcode.clone().run());
     let addr = format!("{}:{}", config.host, config.port);
     let listener = TcpListener::bind(&addr).await?;
     info!(address = %addr, "picplat server listening");
-    axum::serve(listener, router(app_state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        router(app_state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     if let Some(worker) = purge_worker {
         if tokio::time::timeout(std::time::Duration::from_secs(6), worker)
             .await
@@ -111,34 +116,53 @@ fn router(app_state: AppState) -> Router {
     let config = &app_state.config;
     let max_body =
         usize::try_from(config.max_upload_bytes.saturating_add(1024 * 1024)).unwrap_or(usize::MAX);
-    Router::new()
-        .route("/i/*key", get(direct_link))
-        .route("/v/*key", get(image_variant))
+    let mut api = Router::new()
+        .route("/media", get(media::list))
+        .route("/media/:id", get(media::get).patch(media::patch))
+        .route("/media/:id/report", post(media::report));
+    if config.admin_token_hash.is_some() {
+        api = api
+            .route("/admin/media/:id", delete(admin::takedown))
+            .route("/admin/stats", get(admin::stats));
+    }
+    let uploads = Router::new()
+        .route("/upload/instant", post(upload::instant))
+        .route("/upload/multipart", post(multipart::initiate))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .route("/upload", post(upload::upload))
+        .route(
+            "/upload/multipart/:upload_id",
+            get(multipart::status).delete(multipart::abort),
+        )
+        .route(
+            "/upload/multipart/:upload_id/parts/:part_number",
+            post(multipart::part),
+        )
+        .route(
+            "/upload/multipart/:upload_id/complete",
+            post(multipart::complete),
+        )
         .route_layer(middleware::from_fn_with_state(
-            app_state.clone(),
-            image_access,
+            rate::Limit::per_minute(config.rate_limit_upload),
+            rate::check,
+        ));
+    let api = api
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .route_layer(middleware::from_fn_with_state(
+            rate::Limit::per_minute(config.rate_limit_api),
+            rate::check,
         ))
-        .route("/api/health", get(health))
-        .route("/api/auth/login", post(auth_login))
-        .route("/api/auth/logout", post(auth_logout))
-        .route("/api/auth/me", get(auth_me))
-        .route("/api/auth/tokens", get(list_tokens).post(create_token))
-        .route("/api/auth/tokens/:id", delete(revoke_token))
-        .route("/metrics", get(metrics_endpoint))
-        .route("/api/upload", post(upload))
-        .route("/api/upload/multipart", post(multipart_initiate))
-        .route("/api/upload/multipart/:upload_id", get(multipart_status).delete(multipart_abort))
-        .route("/api/upload/multipart/:upload_id/parts/:part_number", post(multipart_part))
-        .route("/api/upload/multipart/:upload_id/complete", post(multipart_complete))
-        .route("/api/images", get(list_images).delete(delete_images))
-        .route("/api/images/metadata", axum::routing::patch(routes::organize_images))
-        .route("/api/library", get(routes::library))
-        .route("/api/albums", post(routes::create_album))
-        .route("/api/albums/:id", delete(routes::delete_album))
-        .route("/api/tags", post(routes::create_tag))
-        .route("/api/tags/:id", delete(routes::delete_tag))
-        .route("/api/images/sign", post(sign_link))
-        .route("/api/stats", get(access_stats))
+        .merge(uploads)
+        .route("/health", get(routes::health))
+        .fallback(|| async {
+            error::api_error(axum::http::StatusCode::NOT_FOUND, "接口不存在")
+        });
+    Router::new()
+        .route("/i/*key", get(delivery::direct_link))
+        .route("/v/*key", get(delivery::image_variant))
+        .route_layer(middleware::from_fn_with_state(app_state.clone(), image_access))
+        .nest("/api", api)
+        .route("/metrics", get(routes::metrics))
         .fallback_service(
             ServeDir::new(PathBuf::from("web/dist")).append_index_html_on_directories(true),
         )
@@ -150,7 +174,7 @@ fn router(app_state: AppState) -> Router {
         ))
         // The default trace span includes query strings and would log signed links.
         .layer(TraceLayer::new_for_http().make_span_with(|request: &Request<Body>| {
-            tracing::debug_span!("request", method = %request.method(), path = %request.uri().path(), version = ?request.version())
+            tracing::debug_span!("request", method = %request.method(), version = ?request.version())
         }))
         .with_state(app_state)
 }
@@ -186,7 +210,7 @@ fn no_store(response: &mut Response) {
 
 async fn request_context(
     axum::extract::State(state): axum::extract::State<AppState>,
-    mut request: Request<Body>,
+    request: Request<Body>,
     next: Next,
 ) -> Response {
     let request_id = request
@@ -197,25 +221,22 @@ async fn request_context(
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let method = request.method().to_string();
-    let path = request.uri().path().to_owned();
+    let api = request.uri().path().starts_with("/api/");
+    let path = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or("static", |p| p.as_str())
+        .to_owned();
     let started = std::time::Instant::now();
-    request.extensions_mut().insert(request_id.clone());
     let span = tracing::info_span!("http_request", request_id = %request_id, method = %method, path = %path);
     let mut response = next.run(request).instrument(span).await;
     let status = response.status();
-    if path.starts_with("/api/") {
+    if api {
         no_store(&mut response);
     }
-    let metrics_path = if path.starts_with("/i/") {
-        "/i/*key"
-    } else if path.starts_with("/v/") {
-        "/v/*key"
-    } else {
-        path.as_str()
-    };
     state
         .metrics
-        .observe_request(&method, metrics_path, status.as_u16(), started);
+        .observe_request(&method, &path, status.as_u16(), started);
     info!(request_id = %request_id, method = %method, path = %path, status = status.as_u16(), "HTTP request completed");
     if let Ok(value) = axum::http::HeaderValue::from_str(&request_id) {
         response.headers_mut().insert("x-request-id", value);

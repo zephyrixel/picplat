@@ -3,20 +3,16 @@ import { ArrowsDownUpIcon } from '@phosphor-icons/react/ArrowsDownUp'
 import { ImagesSquareIcon } from '@phosphor-icons/react/ImagesSquare'
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/MagnifyingGlass'
 import { SpinnerGapIcon } from '@phosphor-icons/react/SpinnerGap'
-import { TrashIcon } from '@phosphor-icons/react/Trash'
 import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle'
 import { useTranslation } from 'react-i18next'
 import type { ErrorCode } from '../lib/apiError'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { gsap } from 'gsap'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ImageItem, LibraryCatalog, SortMode } from '../types'
+import { useEffect, useRef, useState } from 'react'
+import type { ImageItem, SortMode } from '../types'
 import { shareLink } from '../utils'
-import { BulkOrganizer } from './BulkOrganizer'
 import { ImageCard } from './ImageCard'
-import { LibraryControls } from './LibraryControls'
 
-type OrganizeBody = { keys: string[]; album_id?: number; clear_album?: boolean; folder?: string; tags?: string[] }
 type Props = {
   items: ImageItem[]
   loading: boolean
@@ -25,27 +21,12 @@ type Props = {
   error?: ErrorCode
   query: string
   sort: SortMode
-  album?: number
-  tag?: string
-  folder?: string
-  catalog: LibraryCatalog
-  selected: Set<string>
   onQuery: (value: string) => void
   onSort: (value: SortMode) => void
-  onAlbum: (value?: number) => void
-  onTag: (value?: string) => void
-  onFolder: (value?: string) => void
   onRefresh: () => void
   onLoadMore: () => void
-  onSelect: (key: string, checked: boolean) => void
   onOpen: (item: ImageItem) => void
-  onDeleteSelected: () => void
   onCopyLink: (url: string) => void
-  onCreateAlbum: (name: string) => Promise<void>
-  onDeleteAlbum: (id: number) => Promise<void>
-  onCreateTag: (name: string) => Promise<void>
-  onDeleteTag: (id: number) => Promise<void>
-  onOrganize: (body: OrganizeBody) => Promise<void>
 }
 
 function VirtualGallery({
@@ -53,14 +34,9 @@ function VirtualGallery({
   hasMore,
   loadingMore,
   onLoadMore,
-  selected,
-  onSelect,
   onOpen,
   onCopyLink,
-}: Pick<
-  Props,
-  'items' | 'hasMore' | 'loadingMore' | 'onLoadMore' | 'selected' | 'onSelect' | 'onOpen' | 'onCopyLink'
->) {
+}: Pick<Props, 'items' | 'hasMore' | 'loadingMore' | 'onLoadMore' | 'onOpen' | 'onCopyLink'>) {
   const { t } = useTranslation()
   const parentRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
@@ -92,16 +68,20 @@ function VirtualGallery({
     const observer = new IntersectionObserver(([entry]) => {
       if (!entry.isIntersecting) return
       observer.disconnect()
-      motion.add('(prefers-reduced-motion: no-preference)', () => {
-        gsap.from('.gallery-virtual-row:first-child .tile', {
-          y: 8,
-          scale: 0.985,
-          duration: 0.4,
-          stagger: 0.04,
-          ease: 'power2.out',
-          clearProps: 'transform',
-        })
-      }, parentRef)
+      motion.add(
+        '(prefers-reduced-motion: no-preference)',
+        () => {
+          gsap.from('.gallery-virtual-row:first-child .tile', {
+            y: 8,
+            scale: 0.985,
+            duration: 0.4,
+            stagger: 0.04,
+            ease: 'power2.out',
+            clearProps: 'transform',
+          })
+        },
+        parentRef,
+      )
     })
     observer.observe(parentRef.current)
     return () => {
@@ -136,10 +116,8 @@ function VirtualGallery({
                 (item, column) =>
                   item ? (
                     <ImageCard
-                      key={item.key}
+                      key={item.id}
                       item={item}
-                      selected={selected.has(item.key)}
-                      onSelect={(checked) => onSelect(item.key, checked)}
                       onOpen={() => onOpen(item)}
                       onCopy={() => onCopyLink(shareLink(item))}
                     />
@@ -171,30 +149,14 @@ export function Gallery(props: Props) {
     error,
     query,
     sort,
-    album,
-    tag,
-    folder,
-    catalog,
-    selected,
     onQuery,
     onSort,
-    onAlbum,
-    onTag,
-    onFolder,
     onRefresh,
     onLoadMore,
-    onSelect,
     onOpen,
-    onDeleteSelected,
     onCopyLink,
-    onCreateAlbum,
-    onDeleteAlbum,
-    onCreateTag,
-    onDeleteTag,
-    onOrganize,
   } = props
-  const selectedKeys = useMemo(() => Array.from(selected), [selected])
-  const hasFilter = Boolean(query || album || tag || folder)
+  const hasFilter = Boolean(query)
   return (
     <section className="library">
       <div className="section-head">
@@ -232,31 +194,6 @@ export function Gallery(props: Props) {
           </button>
         </div>
       </div>
-      <LibraryControls
-        catalog={catalog}
-        album={album}
-        tag={tag}
-        folder={folder}
-        onAlbum={onAlbum}
-        onTag={onTag}
-        onFolder={onFolder}
-        onCreateAlbum={onCreateAlbum}
-        onDeleteAlbum={onDeleteAlbum}
-        onCreateTag={onCreateTag}
-        onDeleteTag={onDeleteTag}
-      />
-      {selected.size > 0 && (
-        <>
-          <div className="bulkbar">
-            <span>{t('gallery.selected', { count: selected.size })}</span>
-            <button className="danger-btn" onClick={onDeleteSelected}>
-              <TrashIcon size={15} />
-              {t('gallery.deleteSelected')}
-            </button>
-          </div>
-          <BulkOrganizer selected={selectedKeys} albums={catalog.albums} onApply={onOrganize} />
-        </>
-      )}
       {error && (
         <div className="notice" role="alert">
           <WarningCircleIcon size={18} />
@@ -289,8 +226,6 @@ export function Gallery(props: Props) {
             hasMore={hasMore}
             loadingMore={loadingMore}
             onLoadMore={onLoadMore}
-            selected={selected}
-            onSelect={onSelect}
             onOpen={onOpen}
             onCopyLink={onCopyLink}
           />

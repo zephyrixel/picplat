@@ -27,7 +27,6 @@ enum Event {
     },
     Read {
         key: Option<String>,
-        owner: Option<i64>,
         reply: oneshot::Sender<rusqlite::Result<Counts>>,
     },
 }
@@ -73,10 +72,10 @@ impl AccessStats {
         }
     }
 
-    pub async fn read(&self, key: Option<String>, owner: Option<i64>) -> anyhow::Result<Counts> {
+    pub async fn read(&self, key: Option<String>) -> anyhow::Result<Counts> {
         let (reply, result) = oneshot::channel();
         self.sender
-            .try_send(Event::Read { key, owner, reply })
+            .try_send(Event::Read { key, reply })
             .map_err(|_| anyhow::anyhow!("access statistics queue unavailable"))?;
         Ok(result.await??)
     }
@@ -103,7 +102,7 @@ fn run(db: &mut Connection, receiver: Receiver<Event>) {
                     continue;
                 }
             }
-            Ok(Event::Read { key, owner, reply }) => read = Some((key, owner, reply)),
+            Ok(Event::Read { key, reply }) => read = Some((key, reply)),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => closing = true,
         }
@@ -114,8 +113,8 @@ fn run(db: &mut Connection, receiver: Receiver<Event>) {
         pending.clear();
         hits = 0;
         deadline = Instant::now() + FLUSH_INTERVAL;
-        if let Some((key, owner, reply)) = read {
-            let _ = reply.send(result.and_then(|_| query(db, key.as_deref(), owner)));
+        if let Some((key, reply)) = read {
+            let _ = reply.send(result.and_then(|_| query(db, key.as_deref())));
         }
         if closing {
             break;
@@ -140,28 +139,11 @@ fn flush(db: &mut Connection, pending: &HashMap<String, Counts>) -> rusqlite::Re
     transaction.commit()
 }
 
-fn query(db: &Connection, key: Option<&str>, owner: Option<i64>) -> rusqlite::Result<Counts> {
-    // GLOB is case-sensitive and can use the key index for the user's prefix.
-    let scope = owner
-        .map(|id| format!("users/{id}/*"))
-        .unwrap_or_else(|| "*".to_owned());
-    let columns = |row: &rusqlite::Row<'_>| {
-        Ok(Counts {
-            direct: row.get(0)?,
-            variant: row.get(1)?,
-        })
-    };
-    if let Some(key) = key {
-        db.query_row(
-            "SELECT COALESCE(SUM(direct),0), COALESCE(SUM(variant),0) FROM image_access WHERE key=?1 AND key GLOB ?2",
-            params![key, scope], columns,
-        )
-    } else {
-        db.query_row(
-            "SELECT COALESCE(SUM(direct),0), COALESCE(SUM(variant),0) FROM image_access WHERE key GLOB ?1",
-            [scope], columns,
-        )
-    }
+fn query(db: &Connection, key: Option<&str>) -> rusqlite::Result<Counts> {
+    db.query_row(
+        "SELECT COALESCE(SUM(direct),0), COALESCE(SUM(variant),0) FROM image_access WHERE ?1 IS NULL OR key=?1",
+        [key], |row| Ok(Counts{direct:row.get(0)?,variant:row.get(1)?}),
+    )
 }
 
 #[cfg(test)]
@@ -173,15 +155,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stats.sqlite");
         let stats = AccessStats::open(path.to_str().unwrap()).unwrap();
-        let key = "users/1/a.png";
+        let key = "first";
         for _ in 0..600 {
             stats.record(key.into(), false);
         }
         stats.record(key.into(), true);
-        stats.record("users/1/b.png".into(), true);
-        stats.record("users/10/a.png".into(), false);
+        stats.record("second".into(), true);
+        stats.record("third".into(), false);
         stats.record("public.png".into(), true);
-        let counts = stats.read(Some(key.into()), Some(1)).await.unwrap();
+        let counts = stats.read(Some(key.into())).await.unwrap();
         assert_eq!(
             counts,
             Counts {
@@ -190,18 +172,11 @@ mod tests {
             }
         );
         assert_eq!(
-            stats.read(Some(key.into()), Some(10)).await.unwrap(),
+            stats.read(Some("missing".into())).await.unwrap(),
             Counts::default()
         );
         assert_eq!(
-            stats.read(None, Some(1)).await.unwrap(),
-            Counts {
-                direct: 600,
-                variant: 2
-            }
-        );
-        assert_eq!(
-            stats.read(None, None).await.unwrap(),
+            stats.read(None).await.unwrap(),
             Counts {
                 direct: 601,
                 variant: 3
@@ -209,6 +184,6 @@ mod tests {
         );
         drop(stats);
         let db = Connection::open(path).unwrap();
-        assert_eq!(query(&db, Some(key), None).unwrap(), counts);
+        assert_eq!(query(&db, Some(key)).unwrap(), counts);
     }
 }

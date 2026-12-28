@@ -8,32 +8,6 @@
 .search input { width: 270px; height: 40px; padding: 0 14px 0 40px; font-weight: 400 }
 .sort-picker select { height: 40px }
 .library-tools .icon-btn { width: 42px; height: 42px }
-.library-filter-row { @apply mb-4 flex flex-wrap items-center gap-2.5 }
-.filter-select { max-width: 215px }
-.filter-select:has(option:not([value='']):checked) { background: var(--bud); border-color: var(--rim) }
-.library-manage-toggle { margin-left: auto; background: var(--wash); border-color: transparent }
-
-.library-manager {
-  @apply mt-2 grid basis-full grid-cols-2 gap-x-6 gap-y-2 rounded-petal border border-line bg-wash p-5;
-}
-.library-manager form { @apply flex items-center gap-2 }
-.library-manager form:nth-of-type(2) { grid-area: 1 / 2 }
-.library-manager input { flex: 1 }
-.library-manager-list { display: grid; align-content: start; max-height: 150px; overflow: auto }
-.library-manager-list div { @apply flex items-center justify-between gap-2; font-size: 13px; overflow-wrap: anywhere }
-.library-manager-list button:hover, .token-row button:hover { color: var(--danger); background: var(--blush) }
-
-.bulkbar { @apply flex items-center justify-between gap-3 bg-wash px-4 pt-3 font-semibold; border-radius: 23px 14px 0 0; font-size: 14px }
-.organizer {
-  @apply mb-4 flex flex-wrap items-center gap-3 bg-wash px-4 pt-3 pb-4;
-  border-radius: 0 0 26px 12px;
-  font-size: 13px;
-}
-.organizer > strong, .organizer-field { @apply flex items-center gap-2 text-sage }
-.organizer-field { flex: 1 1 210px }
-.organizer-field input:not([type]) { flex: 1 }
-.organizer label { min-width: 0 }
-.organizer select { width: 100%; max-width: 220px }
 
 /* Keep the virtualizer's row transforms separate from card hover and entrance motion. */
 .gallery-viewport {
@@ -53,18 +27,10 @@
   transition: border-color .2s, box-shadow .2s, translate .2s;
 }
 .tile:hover { translate: 0 -2px; border-color: var(--rim) }
-.tile.selected { border-color: var(--sage); box-shadow: 0 0 0 2px var(--sage) }
 .tile-image { @apply block w-full overflow-hidden bg-wash; aspect-ratio: 1.5; cursor: zoom-in }
 .tile:has(.tile-image:focus-visible) { outline: 3px solid var(--clay); outline-offset: 2px }
 .tile-image:focus-visible { outline: none }
 .tile-image img { width: 100%; height: 100%; object-fit: cover }
-.tile-check {
-  @apply absolute top-2.5 left-2.5 z-10 grid size-8 cursor-pointer place-items-center rounded-full bg-paper;
-  box-shadow: var(--shadow-soft);
-}
-@media (hover: hover) and (pointer: fine) {
-  .tile:not(:hover, :focus-within, .selected) .tile-check { opacity: 0 }
-}
 .tile-info { @apply flex grow flex-col items-start p-3.5 }
 .tile-name { @apply w-full truncate; font-size: 14px; font-weight: 600 }
 .tile-meta { color: var(--muted); font-size: 12px; margin-block: 4px 12px; text-wrap: balance }

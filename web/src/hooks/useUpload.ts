@@ -35,7 +35,13 @@ export function useUpload(onUploaded: (item: ImageItem) => void) {
   const addFiles = useCallback((files: File[]) => {
     setQueue((current) => [
       ...current,
-      ...files.map((file) => ({ id: createId(), file, progress: 0, status: 'queued' as const })),
+      ...files.map((file) => ({
+        id: createId(),
+        file,
+        visibility: 'unlisted' as const,
+        progress: 0,
+        status: 'queued' as const,
+      })),
     ])
   }, [])
 
@@ -67,12 +73,19 @@ export function useUpload(onUploaded: (item: ImageItem) => void) {
         ),
       )
       try {
-        const result = await uploadFile(
+        const receipt = await uploadFile(
           entry.file,
+          entry.visibility,
           (progress) =>
             setQueue((current) => current.map((item) => (item.id === entry.id ? { ...item, progress } : item))),
           controller.signal,
         )
+        const result = receipt.media
+        try {
+          localStorage.setItem(`picplat-media:${result.id}`, JSON.stringify(receipt))
+        } catch {
+          notify.error('upload.notSaved')
+        }
         setQueue((current) =>
           current.map((item) => (item.id === entry.id ? { ...item, status: 'done', progress: 100, result } : item)),
         )
@@ -132,5 +145,11 @@ export function useUpload(onUploaded: (item: ImageItem) => void) {
     void clearFailedUploads()
   }, [])
 
-  return { queue, addFiles, uploadOne, uploadQueued, cancel, remove, clear }
+  const setPublic = (id: string, checked: boolean) => {
+    setQueue((current) =>
+      current.map((item) => (item.id === id ? { ...item, visibility: checked ? 'public' : 'unlisted' } : item)),
+    )
+  }
+
+  return { queue, addFiles, setPublic, uploadOne, uploadQueued, cancel, remove, clear }
 }

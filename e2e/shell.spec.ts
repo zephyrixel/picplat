@@ -1,4 +1,4 @@
-import { expect, image, test } from './fixtures'
+import { expect, image, test, waitForAppShell } from './fixtures'
 
 test.use({ mode: 'unconfigured' })
 
@@ -12,7 +12,7 @@ test('no S3: live health, localized 503s, persistent language and failed queue',
     storage_mode: 'unconfigured',
     storage_ready: { ready: false },
   })
-  expect((await request.get('/api/images')).status()).toBe(503)
+  expect((await request.get('/api/media')).status()).toBe(503)
   await page.goto('/')
   await expect(page).toHaveTitle('Picplat · Image hosting')
   await expect(page.getByRole('alert')).toContainText('S3 is not configured')
@@ -54,7 +54,7 @@ test('installable shell works offline, reconnects and never handles data navigat
     }, icon.src)
     expect(dimensions).toEqual([size, size])
   }
-  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
+  await waitForAppShell(page)
   const cdp = await context.newCDPSession(page)
   expect((await cdp.send('Page.getAppManifest')).errors).toEqual([])
   expect((await cdp.send('Page.getInstallabilityErrors')).installabilityErrors).toEqual([])
@@ -72,7 +72,7 @@ test('installable shell works offline, reconnects and never handles data navigat
   await context.setOffline(false)
   await expect(start).toBeEnabled()
   await expect(page.getByRole('alert')).toContainText('S3 未配置')
-  for (const path of ['/api/images', '/i/sample.png', '/v/sample.png?w=50']) {
+  for (const path of ['/api/media', '/i/sample.png', '/v/sample.png?w=50']) {
     const response = await page.goto(path)
     expect(response?.status()).toBe(503)
     expect(response?.headers()['content-type']).toContain('application/json')
@@ -93,10 +93,12 @@ test.describe('mobile', () => {
   test('browser language and mobile controls', async ({ page }) => {
     await page.goto('/')
     await expect(page.getByRole('heading', { name: '图库' })).toBeVisible()
-    await page.getByRole('button', { name: '管理相册和标签' }).click()
+    await page.locator('input[type=file]').setInputFiles(image)
+    await expect(page.getByLabel('在公共图库展示')).not.toBeChecked()
     await page.getByLabel('语言').selectOption('en')
-    await expect(page.getByLabel('New album name')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Create tag' })).toBeVisible()
+    await expect(page.getByLabel('Show in public gallery')).toBeVisible()
+    await expect(page.getByLabel('Search by file or tag')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Start upload' })).toBeEnabled()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
 })

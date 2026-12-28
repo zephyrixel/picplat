@@ -1,28 +1,25 @@
 import type { ErrorCode } from './lib/apiError'
 
 export type ImageItem = {
-  key: string
+  id: string
+  display_name: string
+  visibility: Visibility
+  download_url: string
   url: string
   size: number
-  uploaded_at: string
-  content_type?: string
+  created_at: string
+  content_type: string
   thumbnail_url?: string
   variant_url?: string
   preview_url?: string
   expires_at?: number
-  width?: number
-  height?: number
-  filename?: string
-  album_id?: number
-  album?: string
-  folder?: string
-  tags?: string[]
-  moderation_status?: 'approved' | 'rejected' | 'pending'
+  width: number | null
+  height: number | null
+  tags: string[]
+  moderation_status: 'approved' | 'rejected' | 'pending'
   transcode_status?: {
-    job_id: number
     status: 'pending' | 'running' | 'succeeded' | 'failed'
     attempts: number
-    last_error?: string
   }
 }
 export type GalleryPage = { items: ImageItem[]; next_cursor?: string | null; has_more: boolean }
@@ -31,11 +28,11 @@ export type UploadStatus = 'queued' | 'uploading' | 'done' | 'error' | 'cancelle
 export type UploadItem = {
   id: string
   file: File
+  visibility: Visibility
   progress: number
   status: UploadStatus
   errorCode?: ErrorCode
   result?: ImageItem
 }
-export type Album = { id: number; name: string; count: number }
-export type Tag = { id: number; name: string; count: number }
-export type LibraryCatalog = { albums: Album[]; tags: Tag[]; folders: string[] }
+export type Visibility = 'unlisted' | 'public'
+export type UploadReceipt = { media: ImageItem; management_token: string }

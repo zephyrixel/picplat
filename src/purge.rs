@@ -1,7 +1,4 @@
-use crate::{
-    links::encoded_key,
-    storage::{thumbnail_key, variant_prefix, Storage},
-};
+use crate::{links::encoded_key, storage::Storage};
 use anyhow::{ensure, Context};
 use reqwest::{header, redirect, Client, Method, Url};
 use serde::Serialize;
@@ -27,8 +24,8 @@ pub enum Change {
 struct Invalidation {
     event: Change,
     key: String,
-    urls: [String; 5],
-    prefixes: [String; 4],
+    urls: [String; 3],
+    prefixes: [String; 3],
 }
 
 impl PurgeHook {
@@ -95,19 +92,16 @@ pub struct PurgeQueue(mpsc::Sender<Invalidation>);
 
 impl PurgeQueue {
     pub fn invalidate(&self, storage: &Storage, key: &str, event: Change) {
-        let thumbnail = thumbnail_key(key);
+        let path = encoded_key(key);
         let urls = [
-            storage.public_url(&format!("/i/{}", encoded_key(key))),
-            storage.public_url(&format!("/v/{}", encoded_key(key))),
-            storage.public_url(&format!("/i/{}", encoded_key(&thumbnail))),
-            storage.object_url(key),
-            storage.object_url(&thumbnail),
+            storage.public_url(&format!("/i/{path}")),
+            storage.public_url(&format!("/v/{path}")),
+            storage.public_url(&format!("/i/{path}?thumbnail=1")),
         ];
         let prefixes = [
             format!("{}?", urls[0]),
             format!("{}?", urls[1]),
-            format!("{}?", urls[2]),
-            storage.object_url(&variant_prefix(key)),
+            format!("{}.", urls[0]),
         ];
         let payload = Invalidation {
             event,

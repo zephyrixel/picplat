@@ -15,10 +15,10 @@ export const formatDate = (value: string | number) =>
     new Date(value),
   )
 export const createId = () => crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
-export const imageLink = (url: string, key: string) => url || `${location.origin}/i/${key}`
+export const imageLink = (url: string, id: string) => url || `${location.origin}/i/${id}`
 
 export function shareLink(item: ImageItem, variant = false) {
-  const url = imageLink(variant ? (item.variant_url ?? '') : item.url, item.key)
+  const url = imageLink(variant ? (item.variant_url ?? '') : item.url, item.id)
   // Preserve the exact signed path and query when copying a link off-site.
   return url.startsWith('/') ? `${location.origin}${url}` : url
 }

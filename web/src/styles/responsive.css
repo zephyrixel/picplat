@@ -4,26 +4,15 @@
   .section-head { align-items: stretch; flex-direction: column; gap: 16px; margin-bottom: 12px }
   .search { flex: 1 }
   .search input { width: 100%; min-width: 0 }
-  .organizer > strong { width: 100% }
 }
 @media (max-width: 760px) {
   .brand em { display: none }
   .frame { width: calc(100% - 36px) }
   .topbar { min-height: 68px; padding-block: 12px }
   .top-actions { gap: 5px }
-  .auth-button { max-width: 150px }
-  .auth-popover { width: min(330px, 100vw - 36px) }
   .hero h1, .hero h1:lang(zh) { font-size: 6.2vw }
   .subtitle { font-size: 13px }
   .library { margin-top: 36px }
-  .library-filter-row { gap: 8px }
-  .library-manager { grid-template-columns: minmax(0, 1fr); padding: 14px }
-  .library-manager form:nth-of-type(2) { grid-area: auto }
-  .organizer label { flex: 1 1 100% }
-  .organizer select { max-width: none }
-  .organizer .small-btn { margin-left: auto }
-  .filter-select { max-width: 100%; flex: 1 1 28% }
-  .library-manage-toggle { margin-left: 0 }
   .modal-backdrop { grid-template-columns: minmax(0, 1fr); padding: 12px }
   .share-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 14px 14px 0 }
   .modal-head, .modal-actions { padding: 14px }
@@ -57,12 +46,6 @@
   .section-title h2 { font-size: 31px }
   .library-tools { display: grid; grid-template-columns: 1fr auto; gap: 8px }
   .search { grid-column: 1 / -1 }
-  .library-filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
-  .library-manager { grid-column: 1 / -1 }
-  .library-manage-toggle { min-height: 38px; padding: 4px 10px; font-size: 12px }
-  .filter-select select { font-size: 12px; padding-left: 34px; padding-right: 25px }
-  .filter-select::after { right: 11px }
-  .filter-select > svg { left: 10px }
   .share-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .modal-actions { gap: 6px }
   .modal-actions > * { padding: 8px 10px; font-size: 12px }
@@ -72,9 +55,6 @@
   .top-actions { gap: 2px }
   .top-actions > .icon-btn { width: 33px; height: 33px }
   .language-picker select { padding-left: 10px; height: 31px }
-  .language-picker > svg, .library-manage-toggle > svg { display: none }
-  .auth-button { max-width: 130px }
-  .small-btn, .danger-btn { padding-inline: 10px }
-  .library-manager form { flex-direction: column; align-items: stretch }
-  .library-manager input { flex: none; width: 100% }
+  .language-picker > svg { display: none }
+  .small-btn { padding-inline: 10px }
 }

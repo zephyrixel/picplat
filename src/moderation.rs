@@ -3,7 +3,6 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{info, warn};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ModerationPayload<'a> {
@@ -57,57 +56,10 @@ pub async fn notify(
     if !response.status().is_success() {
         anyhow::bail!("审核钩子返回 HTTP {}", response.status());
     }
-    let body = response
-        .json::<ModerationResponse>()
-        .await
-        .unwrap_or(ModerationResponse { status: None });
-    Ok(
-        match body
-            .status
-            .as_deref()
-            .unwrap_or("approved")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "rejected" | "reject" | "blocked" => ModerationStatus::Rejected,
-            "pending" | "review" => ModerationStatus::Pending,
-            _ => ModerationStatus::Approved,
-        },
-    )
+    let body = response.json::<ModerationResponse>().await?;
+    validate_status(body.status.as_deref().unwrap_or_default())
 }
 
-pub async fn notify_async(
-    config: Arc<AppConfig>,
-    catalog: Arc<crate::catalog::CatalogStore>,
-    key: String,
-    sha256: String,
-    size: i64,
-    content_type: String,
-    width: Option<u32>,
-    height: Option<u32>,
-) {
-    let payload = ModerationPayload {
-        event: "upload",
-        key: &key,
-        sha256: &sha256,
-        size,
-        content_type: &content_type,
-        width,
-        height,
-    };
-    match notify(config, payload).await {
-        Ok(status) => {
-            if let Err(error) = catalog.set_moderation_status(&key, status.as_str()) {
-                warn!(%error, key, "保存审核结果失败");
-            } else {
-                info!(key, status = status.as_str(), "内容审核完成");
-            }
-        }
-        Err(error) => warn!(%error, key, "内容审核钩子失败，图片保持待审"),
-    }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn validate_status(status: &str) -> Result<ModerationStatus> {
     match status.to_ascii_lowercase().as_str() {
         "approved" | "approve" | "pass" => Ok(ModerationStatus::Approved),
@@ -148,7 +100,7 @@ mod tests {
                 .unwrap();
         });
         let mut config =
-            crate::config::AppConfig::test_auth_defaults(std::path::PathBuf::from(":memory:"));
+            crate::config::AppConfig::test_defaults(std::path::PathBuf::from(":memory:"));
         config.moderation_webhook_url = Some(format!("http://{address}"));
         let result = notify(
             Arc::new(config),

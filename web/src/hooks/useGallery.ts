@@ -1,9 +1,8 @@
-import { notify } from '../components/Toast'
 import { errorCode, type ErrorCode } from '../lib/apiError'
 import { useCallback, useRef, useState } from 'react'
-import { deleteImages, listImages } from '../api'
+import { listImages } from '../api'
 import type { ImageItem, SortMode } from '../types'
-export type GalleryFilters = { query: string; sort: SortMode; album?: number; tag?: string; folder?: string }
+export type GalleryFilters = { query: string; sort: SortMode }
 export function useGallery() {
   const [items, setItems] = useState<ImageItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -50,20 +49,9 @@ export function useGallery() {
     },
     [loadingMore, nextCursor],
   )
-  const add = useCallback(
-    (item: ImageItem) =>
-      setItems((current) => (current.some((existing) => existing.key === item.key) ? current : [item, ...current])),
-    [],
-  )
-  const remove = useCallback(async (keys: string[]) => {
-    try {
-      await deleteImages(keys)
-      setItems((current) => current.filter((item) => !keys.includes(item.key)))
-      notify.success('gallery.deleted', { count: keys.length })
-    } catch (e) {
-      notify.requestError(e)
-      throw e
-    }
+  const add = useCallback((item: ImageItem) => {
+    if (item.visibility !== 'public' || item.moderation_status !== 'approved') return
+    setItems((current) => (current.some((existing) => existing.id === item.id) ? current : [item, ...current]))
   }, [])
-  return { items, loading, loadingMore, nextCursor, error, load, loadMore, add, remove }
+  return { items, loading, loadingMore, nextCursor, error, load, loadMore, add }
 }

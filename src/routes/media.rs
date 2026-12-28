@@ -1,0 +1,137 @@
+use super::{verify, AppState};
+use crate::{
+    catalog::Search,
+    error::{api_error, catalog_failure, missing, ApiResult},
+    model::{Media, Visibility},
+};
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+pub(super) fn view(state: &AppState, item: &Media) -> Value {
+    let policy = &state.config.links;
+    let expires = policy
+        .signing
+        .as_ref()
+        .map(|s| Utc::now().timestamp() + i64::from(s.ttl));
+    let link = |path: String| match policy.signing.as_ref().zip(expires) {
+        Some((signer, ttl)) => signer.sign(&path, ttl),
+        None => path,
+    };
+    let id = &item.id;
+    let direct = link(format!("/i/{id}"));
+    let blob = &item.blob;
+    let mut value = json!({
+        "id": id,
+        "display_name": item.meta.display_name,
+        "visibility": item.meta.visibility,
+        "created_at": item.created_at,
+        "tags": item.meta.tags,
+        "moderation_status": item.moderation_status,
+        "size": blob.size,
+        "content_type": blob.content_type,
+        "width": blob.width,
+        "height": blob.height,
+        "url": state.storage.public_url(&direct),
+        "download_url": state.storage.public_url(&link(format!("/i/{id}?download=1"))),
+    });
+    if blob.width.is_some() {
+        value["variant_url"] = json!(state.storage.public_url(&link(format!("/v/{id}"))));
+        value["thumbnail_url"] = json!(link(format!("/i/{id}?thumbnail=1")));
+        if let Ok(Some(job)) = state.transcode.status_for(&blob.key) {
+            value["transcode_status"] = json!(job);
+        }
+    }
+    if policy.referers.is_some() {
+        value["preview_url"] = json!(direct);
+    }
+    if let Some(expires) = expires {
+        value["expires_at"] = json!(expires);
+    }
+    value
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    Query(search): Query<Search>,
+) -> ApiResult<Json<Value>> {
+    state.storage.require_client("S3 未配置，图库暂不可用")?;
+    let (items, next) = state.catalog.list(search)?;
+    let items: Vec<_> = items.iter().map(|item| view(&state, item)).collect();
+    Ok(Json(
+        json!({"items":items,"next_cursor":next,"has_more":next.is_some()}),
+    ))
+}
+
+pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let item = state.media(&id)?;
+    if !item.approved() {
+        return Err(missing());
+    }
+    Ok(Json(view(&state, &item)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Patch {
+    display_name: Option<String>,
+    visibility: Option<Visibility>,
+    tags: Option<Vec<String>>,
+}
+
+pub async fn patch(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Patch>,
+) -> ApiResult<Json<Value>> {
+    let item = state
+        .edit(&id, |item| {
+            verify(
+                &headers,
+                "x-management-token",
+                item.management_token_hash.as_deref(),
+            )?;
+            if let Some(v) = body.display_name {
+                item.meta.display_name = v;
+            }
+            if let Some(v) = body.visibility {
+                item.meta.visibility = v;
+            }
+            if let Some(v) = body.tags {
+                item.meta.tags = v;
+            }
+            item.meta = std::mem::take(&mut item.meta).clean()?;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(view(&state, &item)))
+}
+
+#[derive(Deserialize)]
+pub struct Report {
+    reason: String,
+}
+
+pub async fn report(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<Report>,
+) -> ApiResult<StatusCode> {
+    let reason = body.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 1000 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "举报理由应为 1 到 1000 个字符",
+        ));
+    }
+    if !state.catalog.report(&id, reason).map_err(catalog_failure)? {
+        return Err(missing());
+    }
+    Ok(StatusCode::CREATED)
+}

@@ -1,4 +1,5 @@
 use crate::{
+    catalog::CatalogStore,
     config::AppConfig,
     storage::{thumbnail_key, Storage},
 };
@@ -20,15 +21,14 @@ pub struct TranscodeQueue {
     db: Arc<Mutex<Connection>>,
     storage: Storage,
     config: Arc<AppConfig>,
+    catalog: Arc<CatalogStore>,
     notify: Arc<Notify>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct TranscodeStatus {
-    pub job_id: i64,
     pub status: String,
     pub attempts: u32,
-    pub last_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -40,7 +40,12 @@ struct Job {
 }
 
 impl TranscodeQueue {
-    pub fn open(path: &str, storage: Storage, config: Arc<AppConfig>) -> anyhow::Result<Self> {
+    pub fn open(
+        path: &str,
+        storage: Storage,
+        config: Arc<AppConfig>,
+        catalog: Arc<CatalogStore>,
+    ) -> anyhow::Result<Self> {
         if path != ":memory:" {
             if let Some(parent) = Path::new(path)
                 .parent()
@@ -64,18 +69,32 @@ impl TranscodeQueue {
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
              );
+             CREATE INDEX IF NOT EXISTS transcode_source_idx ON transcode_jobs(source_key,kind,id);
              CREATE UNIQUE INDEX IF NOT EXISTS transcode_pending_source_idx
-                ON transcode_jobs(source_key, kind) WHERE status IN ('pending','running');",
+                ON transcode_jobs(source_key, kind) WHERE status IN ('pending','running');
+             UPDATE transcode_jobs SET status='pending' WHERE status='running';",
         )?;
         Ok(Self {
             db: Arc::new(Mutex::new(connection)),
             storage,
             config,
+            catalog,
             notify: Arc::new(Notify::new()),
         })
     }
 
-    pub fn enqueue_thumbnail(&self, source_key: &str) -> anyhow::Result<i64> {
+    pub fn forget(&self, source_key: &str) -> anyhow::Result<()> {
+        self.db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?
+            .execute(
+                "DELETE FROM transcode_jobs WHERE source_key=?",
+                [source_key],
+            )?;
+        Ok(())
+    }
+
+    pub fn enqueue_thumbnail(&self, source_key: &str) -> anyhow::Result<()> {
         let connection = self
             .db
             .lock()
@@ -86,15 +105,9 @@ impl TranscodeQueue {
              ON CONFLICT(source_key,kind) WHERE status IN ('pending','running') DO NOTHING",
             params![source_key, self.config.transcode_max_retries.max(1)],
         )?;
-        let id = connection.query_row(
-            "SELECT id FROM transcode_jobs WHERE source_key=?1 AND kind='thumbnail' AND status IN ('pending','running')
-             UNION ALL SELECT id FROM transcode_jobs WHERE source_key=?1 AND kind='thumbnail' ORDER BY id DESC LIMIT 1",
-            params![source_key],
-            |row| row.get(0),
-        )?;
         drop(connection);
         self.notify.notify_one();
-        Ok(id)
+        Ok(())
     }
 
     pub fn status_for(&self, source_key: &str) -> anyhow::Result<Option<TranscodeStatus>> {
@@ -103,13 +116,11 @@ impl TranscodeQueue {
             .lock()
             .map_err(|_| anyhow::anyhow!("transcode queue lock poisoned"))?;
         connection.query_row(
-            "SELECT id,status,attempts,last_error FROM transcode_jobs WHERE source_key=?1 AND kind='thumbnail' ORDER BY id DESC LIMIT 1",
+            "SELECT status,attempts FROM transcode_jobs WHERE source_key=?1 AND kind='thumbnail' ORDER BY id DESC LIMIT 1",
             params![source_key],
             |row| Ok(TranscodeStatus {
-                job_id: row.get(0)?,
-                status: row.get(1)?,
-                attempts: row.get::<_, i64>(2)?.max(0) as u32,
-                last_error: row.get(3)?,
+                status: row.get(0)?,
+                attempts: row.get(1)?,
             }),
         ).optional().map_err(Into::into)
     }
@@ -119,10 +130,7 @@ impl TranscodeQueue {
             while self.process_one().await {
                 // Drain all available work before sleeping.
             }
-            tokio::select! {
-                _ = self.notify.notified() => {},
-                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
-            }
+            self.notify.notified().await;
         }
     }
 
@@ -183,6 +191,10 @@ impl TranscodeQueue {
     }
 
     async fn process_job(&self, job: &Job) -> anyhow::Result<()> {
+        let _guard = self.catalog.writes.lock(job.source_key.clone()).await;
+        if !self.catalog.has_source(&job.source_key)? {
+            return self.forget(&job.source_key);
+        }
         let source = self
             .storage
             .get_object(&job.source_key)
@@ -232,7 +244,7 @@ pub fn apply_watermark(
     mut image: DynamicImage,
     config: &AppConfig,
 ) -> anyhow::Result<DynamicImage> {
-    if !config.watermark_text.is_some() && !config.watermark_image_path.is_some() {
+    if config.watermark_text.is_none() && config.watermark_image_path.is_none() {
         return Ok(image);
     }
     let (width, height) = image.dimensions();
@@ -320,7 +332,7 @@ mod tests {
     #[test]
     fn watermark_changes_pixels_without_changing_dimensions() {
         let mut config =
-            crate::config::AppConfig::test_auth_defaults(std::path::PathBuf::from(":memory:"));
+            crate::config::AppConfig::test_defaults(std::path::PathBuf::from(":memory:"));
         config.watermark_scope = "both".into();
         config.watermark_text = Some("PICPLAT".into());
         let image = DynamicImage::new_rgba8(120, 80);
@@ -335,8 +347,7 @@ mod tests {
 
     #[test]
     fn watermark_scope_defaults_off() {
-        let config =
-            crate::config::AppConfig::test_auth_defaults(std::path::PathBuf::from(":memory:"));
+        let config = crate::config::AppConfig::test_defaults(std::path::PathBuf::from(":memory:"));
         assert!(!watermark_enabled(&config, false));
     }
 
@@ -346,5 +357,23 @@ mod tests {
         assert_eq!(retry_status(2, 3), "pending");
         assert_eq!(retry_status(3, 3), "failed");
         assert_eq!(retry_status(1, 0), "failed");
+    }
+
+    #[test]
+    fn thumbnail_dimensions_and_encoding_are_bounded() {
+        let source = DynamicImage::new_rgb8(16, 8);
+        let bytes = encode_thumbnail(&source, 4).unwrap();
+        assert_eq!(
+            image::load_from_memory(&bytes).unwrap().dimensions(),
+            (4, 2)
+        );
+        assert_eq!(
+            image::guess_format(&bytes).unwrap(),
+            image::ImageFormat::WebP
+        );
+        assert_eq!(
+            thumbnail_key("_blobs/abc.png"),
+            "_thumbs/_blobs/abc.png.webp"
+        );
     }
 }

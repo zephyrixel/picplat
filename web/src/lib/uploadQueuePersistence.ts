@@ -10,6 +10,7 @@ type StoredUpload = {
   type: string
   lastModified: number
   file: Blob
+  visibility?: UploadItem['visibility']
   errorCode?: UploadItem['errorCode']
 }
 
@@ -60,6 +61,7 @@ export async function loadFailedUploads(): Promise<UploadItem[]> {
       id: value.id,
       file: new File([value.file], value.name, { type: value.type, lastModified: value.lastModified }),
       progress: 0,
+      visibility: value.visibility ?? 'unlisted',
       status: 'error' as const,
       errorCode: value.errorCode,
     }))
@@ -78,6 +80,7 @@ export function saveFailedUpload(item: UploadItem): Promise<void> {
         type: item.file.type,
         lastModified: item.file.lastModified,
         file: item.file,
+        visibility: item.visibility,
         errorCode: item.errorCode,
       }
       await transactionRequest(db.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).put(value))

@@ -32,6 +32,7 @@ export function UploadPanel({ online, onUploaded }: Props) {
               online={online}
               key={item.id}
               item={item}
+              onPublic={(checked) => upload.setPublic(item.id, checked)}
               onRetry={() => upload.uploadOne(item)}
               onCancel={() => upload.cancel(item.id)}
               onRemove={() => upload.remove(item.id)}

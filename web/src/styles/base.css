@@ -107,7 +107,7 @@ option { background: var(--paper); color: var(--ink) }
 .icon-btn.bordered, .top-actions > .icon-btn { background: var(--paper); border: 1px solid var(--line) }
 .icon-btn:hover { color: var(--ink); background: var(--bud); border-color: var(--rim) }
 
-.small-btn, .secondary-btn, .ghost-btn, .danger-btn, .auth-button, .share-btn, .copy-mini {
+.small-btn, .secondary-btn, .ghost-btn, .share-btn, .copy-mini {
   @apply inline-flex items-center justify-center gap-1.5 rounded-full;
   min-height: 38px;
   padding: 8px 15px;
@@ -119,42 +119,34 @@ option { background: var(--paper); color: var(--ink) }
 .small-btn { background: var(--sage); color: var(--on-sage); box-shadow: 0 4px 10px rgb(var(--shade) / 11%) }
 .small-btn:enabled:hover { background: var(--sage-hover) }
 .ghost-btn { color: var(--muted) }
-.secondary-btn, .auth-button, .share-btn { color: var(--sage); background: var(--paper); border-color: var(--line) }
+.secondary-btn, .share-btn { color: var(--sage); background: var(--paper); border-color: var(--line) }
 .share-btn, .copy-mini { background: var(--wash); color: var(--sage) }
-:is(.secondary-btn, .auth-button, .share-btn, .ghost-btn, .copy-mini):hover, button[aria-expanded='true'] {
+:is(.secondary-btn, .share-btn, .ghost-btn, .copy-mini):hover, button[aria-expanded='true'] {
   color: var(--ink);
   background: var(--bud);
   border-color: var(--rim);
 }
-.danger-btn { background: var(--blush); color: var(--danger) }
-.danger-btn:hover { border-color: currentColor }
-
-.auth-popover input, .library-manager input, .organizer input:not([type]), .organizer select {
-  @apply min-w-0 rounded-field border border-line bg-paper px-3 text-ink;
-  height: 40px;
-  font-size: 13px;
-}
-.filter-select, .sort-picker, .language-picker, .search {
+.sort-picker, .language-picker, .search {
   @apply relative inline-flex min-w-0 items-center rounded-full border border-line bg-paper text-sage;
   font-size: 13px;
   font-weight: 500;
   transition: background-color .18s, border-color .18s;
 }
-:is(.filter-select, .sort-picker, .language-picker, .search):hover { border-color: var(--rim) }
-:is(.filter-select, .sort-picker, .language-picker, .search):has(:focus-visible) {
+:is(.sort-picker, .language-picker, .search):hover { border-color: var(--rim) }
+:is(.sort-picker, .language-picker, .search):has(:focus-visible) {
   outline: 3px solid var(--clay);
   outline-offset: 2px;
 }
-:is(.filter-select, .sort-picker, .language-picker, .search) :focus-visible { outline: none }
-:is(.filter-select, .sort-picker, .language-picker, .search) > svg { position: absolute; left: 13px; pointer-events: none }
-:is(.filter-select, .sort-picker, .language-picker) select {
+:is(.sort-picker, .language-picker, .search) :focus-visible { outline: none }
+:is(.sort-picker, .language-picker, .search) > svg { position: absolute; left: 13px; pointer-events: none }
+:is(.sort-picker, .language-picker) select {
   appearance: none;
   height: 36px;
   width: 100%;
   padding: 0 32px 0 38px;
   color: var(--ink);
 }
-:is(.filter-select, .sort-picker, .language-picker)::after {
+:is(.sort-picker, .language-picker)::after {
   content: '';
   position: absolute;
   right: 15px;

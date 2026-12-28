@@ -6,30 +6,31 @@ license = "MIT"
 description = "A small S3-compatible image hosting service"
 
 [dependencies]
+ab_glyph = "0.2"
 anyhow = "1"
-argon2 = "0.5"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-s3 = "1"
 axum = { version = "0.7", features = ["multipart"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock", "serde"] }
-cookie = "0.18"
 dotenvy = "0.15"
+getrandom = "0.4"
+governor = { version = "0.10", default-features = false, features = ["std"] }
 hmac = "0.12"
 http = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 image-webp = "0.2.5"
 imageproc = "0.25"
-ab_glyph = "0.2"
-mime_guess = "2"
+img-parts = "0.4"
+keyed-lock = { version = "0.2", default-features = false, features = ["async"] }
 percent-encoding = "2"
 prometheus = "0.13"
-rand_core = { version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+subtle = "2"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.5", features = ["fs", "trace"] }
 tracing = "0.1"

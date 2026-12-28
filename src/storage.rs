@@ -1,7 +1,7 @@
 use crate::{
     config::AppConfig,
     error::{api_error, ApiResult},
-    links::encoded_key,
+    model::{Blob, Media},
 };
 use aws_config::{BehaviorVersion, Region};
 use aws_sdk_s3::{
@@ -12,24 +12,15 @@ use aws_sdk_s3::{
 };
 use axum::{
     body::{Body, Bytes},
-    http::{header, HeaderValue, StatusCode},
-    response::{IntoResponse, Redirect, Response},
+    http::{header, StatusCode},
+    response::Response,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
-use tracing::{debug, error, info};
+use tracing::{error, info};
 
-#[derive(Clone, Debug)]
-pub struct DedupHit {
-    pub key: String,
-    pub size: i64,
-    pub content_type: String,
-    pub uploaded_at: String,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct MultipartPart {
     pub part_number: i32,
     pub etag: String,
@@ -87,17 +78,7 @@ impl Storage {
             .unwrap_or_else(|| path.to_owned())
     }
 
-    // Never expose a reusable S3 URL for a request subject to the link policy.
     pub async fn deliver(&self, key: &str) -> ApiResult<Response> {
-        self.require_client("S3 未配置，直链暂不可用")?;
-        if !self.config.links.protected() {
-            let mut response = Redirect::temporary(&self.object_url(key)).into_response();
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=31536000, immutable"),
-            );
-            return Ok(response);
-        }
         let object = self.read(key).await?;
         // Only serve inert image types inline on the application's origin.
         let content_type = object
@@ -121,26 +102,35 @@ impl Storage {
             .expect("valid image response headers"))
     }
 
-    pub fn object_url(&self, key: &str) -> String {
-        let key = encoded_key(key);
-        if let Some(base) = &self.config.s3_public_base_url {
-            return format!("{}/{}", base.trim_end_matches('/'), key);
-        }
-        if let Some(endpoint) = &self.config.endpoint {
-            return format!(
-                "{}/{}/{}",
-                endpoint.trim_end_matches('/'),
-                self.config.bucket.as_deref().unwrap_or_default(),
-                key
-            );
-        }
-        format!(
-            "https://{}.s3.{}.amazonaws.com/{}",
-            self.config.bucket.as_deref().unwrap_or_default(),
-            self.config.region,
-            key
+    pub async fn save_blob(&self, blob: &Blob, bytes: Bytes) -> ApiResult<()> {
+        let metadata = HashMap::from([("sha256".into(), blob.sha256.clone())]);
+        self.put_with_metadata(
+            &blob.key,
+            bytes,
+            &blob.content_type,
+            blob.width.zip(blob.height),
+            metadata,
         )
+        .await
     }
+
+    // Mutable metadata belongs to the media, never to a shared blob. The
+    // private manifest also carries the token hash and legacy link for recovery.
+    pub async fn save_manifest(&self, media: &Media) -> ApiResult<()> {
+        let metadata = HashMap::from([(
+            "display-name".into(),
+            URL_SAFE_NO_PAD.encode(&media.meta.display_name),
+        )]);
+        self.put_with_metadata(
+            &media.manifest_key(),
+            serde_json::to_vec(media).expect("media is serializable"),
+            "application/json",
+            None,
+            metadata,
+        )
+        .await
+    }
+
     pub async fn put(
         &self,
         key: &str,
@@ -151,7 +141,7 @@ impl Storage {
         self.put_with_metadata(key, bytes, content_type, dimensions, HashMap::new())
             .await
     }
-    pub async fn put_with_metadata(
+    async fn put_with_metadata(
         &self,
         key: &str,
         bytes: impl Into<ByteStream>,
@@ -167,11 +157,7 @@ impl Storage {
             .key(key)
             .body(bytes.into())
             .content_type(content_type);
-        request = request.cache_control(if self.config.links.protected() {
-            "private, no-store"
-        } else {
-            "public, max-age=31536000, immutable"
-        });
+        request = request.cache_control("private, no-store");
         if let Some((width, height)) = dimensions {
             request = request
                 .metadata("width", width.to_string())
@@ -187,28 +173,13 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn create_multipart_upload(
-        &self,
-        key: &str,
-        content_type: &str,
-        metadata: HashMap<String, String>,
-    ) -> ApiResult<String> {
-        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
-        let bucket = self.bucket()?;
-        let mut request = client
+    pub async fn create_multipart_upload(&self, key: &str) -> ApiResult<String> {
+        self.require_client("S3 未配置，上传功能暂不可用")?
             .create_multipart_upload()
-            .bucket(bucket)
+            .bucket(self.bucket()?)
             .key(key)
-            .content_type(content_type)
-            .cache_control(if self.config.links.protected() {
-                "private, no-store"
-            } else {
-                "public, max-age=31536000, immutable"
-            });
-        for (name, value) in metadata {
-            request = request.metadata(name, value);
-        }
-        request
+            .content_type("application/octet-stream")
+            .cache_control("private, no-store")
             .send()
             .await
             .map_err(|error| {
@@ -265,29 +236,34 @@ impl Storage {
     ) -> ApiResult<Vec<MultipartPart>> {
         let client = self.require_client("S3 未配置，上传功能暂不可用")?;
         let bucket = self.bucket()?;
-        let response = client
+        let mut pages = client
             .list_parts()
             .bucket(bucket)
             .key(key)
             .upload_id(upload_id)
-            .send()
-            .await
-            .map_err(|error| {
-                error!(error = %error, key, "S3 multipart parts listing failed");
-                api_error(StatusCode::NOT_FOUND, "分片上传不存在或已过期")
+            .into_paginator()
+            .send();
+        let mut parts = Vec::new();
+        while let Some(page) = pages.next().await {
+            let page = page.map_err(|error| {
+                if error
+                    .raw_response()
+                    .is_some_and(|r| r.status().as_u16() == 404)
+                {
+                    return api_error(StatusCode::NOT_FOUND, "分片上传不存在或已过期");
+                }
+                error!(%error,key,"S3 multipart parts listing failed");
+                api_error(StatusCode::BAD_GATEWAY, "读取分片列表失败")
             })?;
-        Ok(response
-            .parts
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|part| {
+            parts.extend(page.parts.into_iter().flatten().filter_map(|part| {
                 Some(MultipartPart {
                     part_number: part.part_number?,
                     etag: part.e_tag?,
-                    size: part.size.unwrap_or_default(),
+                    size: part.size?,
                 })
-            })
-            .collect())
+            }));
+        }
+        Ok(parts)
     }
 
     pub async fn complete_multipart_upload(
@@ -344,84 +320,7 @@ impl Storage {
             })?;
         Ok(())
     }
-    pub async fn find_by_sha256(&self, digest: &str) -> ApiResult<Option<DedupHit>> {
-        let client = self.require_client("S3 未配置，上传功能暂不可用")?;
-        let bucket = self.bucket()?;
-        let index_key = sha256_index_key(digest);
-        let response = match client
-            .head_object()
-            .bucket(bucket)
-            .key(&index_key)
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                debug!(error = %error, key = %index_key, "S3 SHA-256 index miss");
-                return Ok(None);
-            }
-        };
-        let metadata = response.metadata().cloned().unwrap_or_default();
-        let Some(key) = metadata_value(&metadata, "original-key") else {
-            return Ok(None);
-        };
-        if client
-            .head_object()
-            .bucket(bucket)
-            .key(key)
-            .send()
-            .await
-            .is_err()
-        {
-            debug!(key, "S3 SHA-256 index points to a missing object");
-            return Ok(None);
-        }
-        let uploaded_at = metadata_value(&metadata, "uploaded-at")
-            .map(ToOwned::to_owned)
-            .or_else(|| response.last_modified().map(|value| value.to_string()))
-            .unwrap_or_default();
-        Ok(Some(DedupHit {
-            key: key.to_owned(),
-            size: metadata_value(&metadata, "size")
-                .and_then(|value| value.parse().ok())
-                .or_else(|| response.content_length())
-                .unwrap_or(0),
-            content_type: metadata_value(&metadata, "content-type")
-                .unwrap_or("application/octet-stream")
-                .to_owned(),
-            uploaded_at,
-            width: metadata_value(&metadata, "width").and_then(|value| value.parse().ok()),
-            height: metadata_value(&metadata, "height").and_then(|value| value.parse().ok()),
-        }))
-    }
-    pub async fn object_exists(&self, key: &str) -> bool {
-        let Some(client) = self.client.as_ref() else {
-            return false;
-        };
-        let Some(bucket) = self.config.bucket.as_deref() else {
-            return false;
-        };
-        client
-            .head_object()
-            .bucket(bucket)
-            .key(key)
-            .send()
-            .await
-            .is_ok()
-    }
-    pub async fn object_size(&self, key: &str) -> Option<i64> {
-        let client = self.client.as_ref()?;
-        let bucket = self.config.bucket.as_deref()?;
-        client
-            .head_object()
-            .bucket(bucket)
-            .key(key)
-            .send()
-            .await
-            .ok()
-            .and_then(|response| response.content_length())
-    }
-    async fn read(&self, key: &str) -> ApiResult<GetObjectOutput> {
+    pub async fn read(&self, key: &str) -> ApiResult<GetObjectOutput> {
         let client = self.require_client("S3 未配置，图片暂不可用")?;
         client
             .get_object()
@@ -430,10 +329,9 @@ impl Storage {
             .send()
             .await
             .map_err(|error| {
-                if self.config.links.protected()
-                    && error
-                        .raw_response()
-                        .is_some_and(|res| res.status().as_u16() == 404)
+                if error
+                    .raw_response()
+                    .is_some_and(|res| res.status().as_u16() == 404)
                 {
                     api_error(StatusCode::NOT_FOUND, "图片不存在")
                 } else {
@@ -455,92 +353,33 @@ impl Storage {
                 api_error(StatusCode::BAD_GATEWAY, "读取原图失败")
             })
     }
-    pub async fn put_sha256_index(
-        &self,
-        digest: &str,
-        key: &str,
-        size: i64,
-        content_type: &str,
-        uploaded_at: &str,
-        dimensions: Option<(u32, u32)>,
-    ) -> ApiResult<()> {
-        let mut metadata = HashMap::from([
-            ("original-key".to_owned(), key.to_owned()),
-            ("sha256".to_owned(), digest.to_owned()),
-            ("size".to_owned(), size.to_string()),
-            ("content-type".to_owned(), content_type.to_owned()),
-            ("uploaded-at".to_owned(), uploaded_at.to_owned()),
-        ]);
-        if let Some((width, height)) = dimensions {
-            metadata.insert("width".to_owned(), width.to_string());
-            metadata.insert("height".to_owned(), height.to_string());
-        }
-        self.put_with_metadata(
-            &sha256_index_key(digest),
-            Vec::new(),
-            "application/x-picplat-index",
-            None,
-            metadata,
-        )
-        .await
-    }
-    pub async fn sha256_for_object(&self, key: &str) -> Option<String> {
-        let client = self.client.as_ref()?;
-        let bucket = self.config.bucket.as_deref()?;
-        let response = client
-            .head_object()
-            .bucket(bucket)
-            .key(key)
-            .send()
-            .await
-            .ok()?;
-        response
-            .metadata()
-            .and_then(|metadata| metadata_value(metadata, "sha256"))
-            .map(ToOwned::to_owned)
-    }
-    pub async fn delete_sha256_index(&self, digest: &str) -> ApiResult<()> {
-        self.delete(&sha256_index_key(digest)).await
-    }
-    pub async fn delete_variants(&self, source_key: &str) -> ApiResult<()> {
-        let client = self.require_client("S3 未配置，删除功能暂不可用")?;
-        let bucket = self.bucket()?;
-        let prefix = variant_prefix(source_key);
-        let mut continuation = None;
-        loop {
-            let mut request = client
-                .list_objects_v2()
-                .bucket(bucket)
-                .prefix(&prefix)
-                .max_keys(1000);
-            if let Some(token) = continuation.as_deref() {
-                request = request.continuation_token(token);
-            }
-            let response = request.send().await.map_err(|error| {
-                error!(error = %error, source_key, "S3 variant list failed");
-                api_error(StatusCode::BAD_GATEWAY, "图片变体缓存清理失败")
+    pub async fn list(&self, prefix: &str) -> ApiResult<Vec<String>> {
+        let client = self.require_client("S3 未配置")?;
+        let mut pages = client
+            .list_objects_v2()
+            .bucket(self.bucket()?)
+            .prefix(prefix)
+            .into_paginator()
+            .send();
+        let mut keys = Vec::new();
+        while let Some(page) = pages.next().await {
+            let page = page.map_err(|error| {
+                error!(%error, "S3 listing failed");
+                api_error(StatusCode::BAD_GATEWAY, "对象存储列表读取失败")
             })?;
-            for object in response.contents.unwrap_or_default() {
-                if let Some(key) = object.key {
-                    client
-                        .delete_object()
-                        .bucket(bucket)
-                        .key(key)
-                        .send()
-                        .await
-                        .map_err(|error| {
-                            error!(error = %error, source_key, "S3 variant delete failed");
-                            api_error(StatusCode::BAD_GATEWAY, "图片变体缓存清理失败")
-                        })?;
-                }
-            }
-            continuation = response.next_continuation_token;
-            if continuation.is_none() {
-                break;
-            }
+            keys.extend(page.contents.into_iter().flatten().filter_map(|v| v.key));
         }
-        Ok(())
+        Ok(keys)
     }
+
+    pub async fn remove_blob(&self, key: &str) -> ApiResult<()> {
+        for variant in self.list(&variant_prefix(key)).await? {
+            self.delete(&variant).await?;
+        }
+        self.delete(&thumbnail_key(key)).await?;
+        self.delete(key).await
+    }
+
     pub async fn readiness(&self) -> Result<(), String> {
         let client = self.client.as_ref().ok_or_else(|| "S3 未配置".to_owned())?;
         let bucket = self
@@ -573,31 +412,10 @@ impl Storage {
     }
 }
 
-pub fn sha256_index_key(digest: &str) -> String {
-    format!("_index/sha256/{digest}")
-}
-
 pub fn thumbnail_key(key: &str) -> String {
     format!("_thumbs/{key}.webp")
 }
 
 pub fn variant_prefix(key: &str) -> String {
     format!("_variants/{:x}/", Sha256::digest(key.as_bytes()))
-}
-
-fn metadata_value<'a>(metadata: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
-    metadata
-        .get(name)
-        .or_else(|| metadata.get(&name.to_ascii_lowercase()))
-        .map(String::as_str)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::sha256_index_key;
-
-    #[test]
-    fn sha256_indexes_use_a_private_namespace() {
-        assert_eq!(sha256_index_key("abc123"), "_index/sha256/abc123");
-    }
 }
